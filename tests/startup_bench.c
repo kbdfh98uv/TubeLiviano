@@ -90,7 +90,7 @@ int wmain(int argc,WCHAR **argv)
     RECT client;
     FILE *output;
     PlayerStats stats,last={0};
-    PlayerOptions options={450,128,1,80,FALSE};
+    PlayerOptions options={450,128,1,80,FALSE,FALSE};
 
     for(i=1;i<argc;i+=2) {
         if(i+1>=argc) goto usage;

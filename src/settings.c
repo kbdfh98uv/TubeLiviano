@@ -51,6 +51,8 @@ static void set_notice(WCHAR *notice, size_t cap, const WCHAR *text) {
 void settings_defaults(AppSettings *s) {
     if (!s) return;
     ZeroMemory(s, sizeof(*s));
+    s->worker_idle_s = 12;
+    s->signature_cache = TRUE;
     s->quality = 240;
     s->cache_ms = 450;
     s->prefetch_kib = 128;
@@ -70,6 +72,11 @@ void settings_validate(AppSettings *s) {
     AppSettings d;
     if (!s) return;
     settings_defaults(&d);
+    if (s->worker_idle_s < 0 || s->worker_idle_s > 60) s->worker_idle_s = 12;
+    s->keep_after_play = s->keep_after_play == TRUE;
+    s->signature_cache = s->signature_cache == TRUE;
+    s->prewarm_player = s->prewarm_player == TRUE;
+    s->hardware_video = s->hardware_video == TRUE;
     if (s->quality != 144 && s->quality != 240 && s->quality != 360) s->quality = d.quality;
     if (s->cache_ms < 250 || s->cache_ms > 3000) s->cache_ms = d.cache_ms;
     if (s->prefetch_kib != 64 && s->prefetch_kib != 128 && s->prefetch_kib != 256) s->prefetch_kib = d.prefetch_kib;
@@ -169,6 +176,11 @@ BOOL settings_load(AppSettings *s, const WCHAR *base, WCHAR *notice, size_t cap)
     READ("Playback", "DecoderThreads", decoder_threads);
     READ("Playback", "Volume", volume);
     READ("Playback", "Muted", muted);
+    READ("Performance", "WorkerIdleSeconds", worker_idle_s);
+    READ("Performance", "KeepAfterPlay", keep_after_play);
+    READ("Performance", "SignatureCache", signature_cache);
+    READ("Performance", "PrewarmPlayer", prewarm_player);
+    READ("Performance", "HardwareVideo", hardware_video);
     READ("Network", "SearchTimeout", search_timeout_s);
     READ("Network", "ResolveTimeout", resolve_timeout_s);
     READ("Network", "Mode", mode);
@@ -233,6 +245,11 @@ BOOL settings_save(const AppSettings *settings, const WCHAR *base, WCHAR *notice
     WRITE("Playback", "DecoderThreads", decoder_threads);
     WRITE("Playback", "Volume", volume);
     WRITE("Playback", "Muted", muted);
+    WRITE("Performance", "WorkerIdleSeconds", worker_idle_s);
+    WRITE("Performance", "KeepAfterPlay", keep_after_play);
+    WRITE("Performance", "SignatureCache", signature_cache);
+    WRITE("Performance", "PrewarmPlayer", prewarm_player);
+    WRITE("Performance", "HardwareVideo", hardware_video);
     WRITE("Network", "SearchTimeout", search_timeout_s);
     WRITE("Network", "ResolveTimeout", resolve_timeout_s);
     WRITE("Network", "Mode", mode);

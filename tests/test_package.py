@@ -10,8 +10,8 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-PORTABLE = DIST / "TubeLiviano_Portable_0.5.4_x86.zip"
-SOURCES = DIST / "TubeLiviano_ThirdParty_Sources_0.5.4.zip"
+PORTABLE = DIST / "TubeLiviano_Portable_0.5.5_x86.zip"
+SOURCES = DIST / "TubeLiviano_ThirdParty_Sources_0.5.5.zip"
 PREFIX = "TubeLiviano/"
 
 
@@ -121,7 +121,13 @@ class PortableArchive(unittest.TestCase):
         modern = self.read("engines/modern/yt-dlp.exe")
         legacy = self.read("engines/xp/yt-dlp.exe")
         self.assertNotEqual(modern, legacy)
-        self.assertEqual(sha256(modern), artifacts["modern-yt-dlp_x86.exe"]["sha256"])
+        layout = ROOT / ".cache/modern-yt-dlp_win_x86.zip"
+        self.assertEqual(sha256(layout.read_bytes()), artifacts[layout.name]["sha256"])
+        with zipfile.ZipFile(layout) as upstream:
+            self.assertEqual(modern, upstream.read("yt-dlp_x86.exe"))
+            for entry in upstream.infolist():
+                if entry.filename.startswith("_internal/") and not entry.is_dir():
+                    self.assertEqual(self.read("engines/modern/" + entry.filename), upstream.read(entry))
         self.assertEqual(sha256(legacy), artifacts["xp-yt-dlp_x86_winXP.exe"]["sha256"])
         self.assertEqual(sha256(self.read("runtimes/qjs.exe")), manifest["quickjs_build"]["sha256"])
         certs = self.read("vlc/certs/cacert.pem")
@@ -148,7 +154,7 @@ class PortableArchive(unittest.TestCase):
     def test_source_companion_and_external_report(self):
         self.assertTrue(SOURCES.is_file(), "Third-party source companion is missing")
         report = json.loads((DIST / "package-report.json").read_text())
-        self.assertEqual(report["version"], "0.5.4")
+        self.assertEqual(report["version"], "0.5.5")
         self.assertEqual(report["portable"]["file"], PORTABLE.name)
         self.assertEqual(report["upstream_sources"]["file"], SOURCES.name)
         self.assertEqual(report["portable"]["bytes"], PORTABLE.stat().st_size)

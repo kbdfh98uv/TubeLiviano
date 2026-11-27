@@ -115,6 +115,11 @@ class PackageInputs(unittest.TestCase):
             self.put(f'engines/{flavor}/yt-dlp.exe', content)
             self.artifacts[name] = ('https://unused', digest(content))
             self.manifest['artifacts'][name] = {'sha256': digest(content)}
+        name = 'modern-yt-dlp_win_x86.zip'
+        with zipfile.ZipFile(self.cache / name, 'w') as archive:
+            archive.writestr('yt-dlp_x86.exe', pe32(b'modern'))
+        self.artifacts[name] = ('https://unused', digest((self.cache / name).read_bytes()))
+        self.manifest['artifacts'][name] = {'sha256': self.artifacts[name][1]}
         qjs = pe32(b'quickjs')
         self.put('runtimes/qjs.exe', qjs)
         self.manifest['quickjs_build']['sha256'] = digest(qjs)
@@ -141,7 +146,7 @@ class PackageInputs(unittest.TestCase):
                 self.put('vlc/' + name, content)
         self.vlc_hash = base64.b64encode(hashlib.sha512(package.read_bytes()).digest()).decode()
         self.manifest['vlc_nuget']['sha512_base64'] = self.vlc_hash
-        self.lock = SimpleNamespace(CERTIFI='test', VLC='test', VLC_HASH=self.vlc_hash, ARTIFACTS=self.artifacts)
+        self.lock = SimpleNamespace(CERTIFI='test', VLC='test', VLC_HASH=self.vlc_hash, modern_files=FETCH.modern_files, ARTIFACTS=self.artifacts)
         for height in (144, 240, 360):
             self.put(f'media/prueba-{height}.mp4', b'\0\0\0\x18ftypisom' + b'fixture')
         self.write_manifest()
@@ -185,7 +190,7 @@ class PackageInputs(unittest.TestCase):
     def test_manifest_cannot_redefine_engine_source_pin(self):
         altered = pe32(b'not the release')
         self.put('engines/modern/yt-dlp.exe', altered)
-        self.manifest['artifacts']['modern-yt-dlp_x86.exe']['sha256'] = digest(altered)
+        self.manifest['artifacts']['modern-yt-dlp_win_x86.zip']['sha256'] = digest(altered)
         self.write_manifest()
         with self.assertRaisesRegex(SystemExit, 'source pin'):
             self.validate()

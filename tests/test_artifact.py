@@ -73,7 +73,7 @@ class Artifact(unittest.TestCase):
     def test_frontend_system_imports_and_legacy_apis(self):
         imports = pe_imports((STAGE / 'TubeLiviano.exe').read_bytes())
         self.assertEqual({name.upper() for name in imports},
-                         {'GDI32.DLL', 'KERNEL32.DLL', 'MSVCRT.DLL', 'SHELL32.DLL', 'USER32.DLL'})
+                         {'GDI32.DLL', 'KERNEL32.DLL', 'MSVCRT.DLL', 'SHELL32.DLL', 'USER32.DLL', 'WINHTTP.DLL'})
         post_xp = {'GetTickCount64', 'InitializeCriticalSectionEx', 'SetDefaultDllDirectories',
                    'AddDllDirectory', 'GetSystemTimePreciseAsFileTime', 'CreateFile2',
                    'GetFileInformationByHandleEx', 'CancelSynchronousIo',

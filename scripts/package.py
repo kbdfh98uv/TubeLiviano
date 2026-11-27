@@ -18,7 +18,7 @@ import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.5.4'
+VERSION = '0.5.5'
 ENGINE_PLUGIN = Path('plugins/tubeliviano/yt_dlp_plugins/extractor/tubeliviano.py')
 
 # This exact reduced profile must be used by the offline playback validation.
@@ -27,7 +27,7 @@ SLIM_PLUGINS = {
     'audio_filter': ['audio_format', 'trivial_channel_mixer', 'simple_channel_mixer',
                      'ugly_resampler', 'speex_resampler', 'scaletempo'],
     'audio_output': ['waveout', 'directsound', 'mmdevice', 'wasapi', 'adummy', 'amem'],
-    'codec': ['avcodec', 'araw', 'adpcm', 'mpg123', 'rawvideo', 'ddummy'],
+    'codec': ['dxva2', 'avcodec', 'araw', 'adpcm', 'mpg123', 'rawvideo', 'ddummy'],
     'demux': ['mp4', 'ts', 'es', 'h26x', 'wav', 'rawaud', 'rawvid', 'avi', 'mkv'],
     'misc': ['gnutls', 'xml'],
     'packetizer': ['packetizer_h264', 'packetizer_mpeg4audio', 'packetizer_mpegaudio',
@@ -115,7 +115,7 @@ def validate_stage(stage, slim=False, cache=None, lock=None):
         raise SystemExit(f'Invalid dependency manifest: {exc}')
     runtime = {'TubeLiviano.exe', 'runtimes/qjs.exe', 'vlc/certs/cacert.pem',
                'licenses/dependencies.json'}
-    for flavor, name in [('modern', 'modern-yt-dlp_x86.exe'), ('xp', 'xp-yt-dlp_x86_winXP.exe')]:
+    for flavor, name in [('xp', 'xp-yt-dlp_x86_winXP.exe')]:
         relative = f'engines/{flavor}/yt-dlp.exe'
         path = verified_file(stage, relative)
         digest = lock.ARTIFACTS[name][1]
@@ -123,6 +123,14 @@ def validate_stage(stage, slim=False, cache=None, lock=None):
             raise SystemExit(f'Engine manifest differs from the source pin: {name}')
         expect_hash(path, digest)
         runtime.add(relative)
+    name = 'modern-yt-dlp_win_x86.zip'
+    if manifest.get('artifacts', {}).get(name, {}).get('sha256') != lock.ARTIFACTS[name][1]:
+        raise SystemExit('Modern engine manifest differs from the source pin.')
+    with zipfile.ZipFile(verified_source(cache, name, lock)) as archive:
+        for item, path in lock.modern_files(archive):
+            relative = 'engines/modern/' + path.as_posix()
+            expect_hash(verified_file(stage, relative), hashlib.sha256(archive.read(item)).hexdigest())
+            runtime.add(relative)
     try:
         expect_hash(verified_file(stage, 'runtimes/qjs.exe'), manifest['quickjs_build']['sha256'])
     except KeyError as exc:

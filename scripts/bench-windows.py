@@ -11,13 +11,20 @@ import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
+from ctypes import wintypes
 
 import psutil
 
 
 def sample(cmd, cwd, directory, timeout=18):
     started = time.perf_counter()
-    ready = None
+    ready = visible = None
+    user = ctypes.windll.user32
+    screen = user.GetDC(0) if directory is not None else None
+    user.FindWindowExW.restype = wintypes.HWND
+    user.GetDlgItem.restype = wintypes.HWND
+    user.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     peak = defaultdict(int)
     last_cpu = {}
     max_cpu = 0
@@ -38,6 +45,29 @@ def sample(cmd, cwd, directory, timeout=18):
                 raise TimeoutError(cmd[0])
             if ready is None and directory is not None and ctypes.windll.user32.WaitForInputIdle(int(child._handle), 0) == 0:
                 ready = round((now - started) * 1000)
+            if screen and visible is None:
+                top = user.FindWindowW("TubeLiviano05", None)
+                viewport = 0
+                # The native video target is a child named TLVideo or a black STATIC.
+                if top:
+                    view = user.FindWindowExW(top, 0, "Static", None)
+                    while view:
+                        if user.GetWindowLongW(view, -16) & 31 == 4 and user.IsWindowVisible(view):
+                            viewport = view
+                            break
+                        view = user.FindWindowExW(top, view, "Static", None)
+                if viewport:
+                    rect = wintypes.RECT()
+                    user.GetWindowRect(viewport, ctypes.byref(rect))
+                    colors = 0
+                    for x in (1,2,3):
+                        for y in (2,3):
+                            col = ctypes.windll.gdi32.GetPixel(screen, rect.left+(rect.right-rect.left)*x//4,
+                                                              rect.top+(rect.bottom-rect.top)*y//5)
+                            rgb = [(col >> shift) & 255 for shift in (0,8,16)]
+                            colors += col != -1 and max(rgb) >= 150 and max(rgb)-min(rgb) >= 100
+                    if colors >= 3:
+                        visible = round((time.perf_counter()-started)*1000)
             measures = defaultdict(int)
             try:
                 processes = [root, *root.children(recursive=True)]
@@ -70,6 +100,10 @@ def sample(cmd, cwd, directory, timeout=18):
         row = dict(exit=child.returncode, wall_ms=round(duration*1000), **peak,
                    cpu_avg_one_core_pct=round(sum(last_cpu.values())*100/duration, 2),
                    cpu_peak_one_core_pct=round(max_cpu, 2))
+        if screen:
+            user.ReleaseDC(0,screen)
+        if visible is not None:
+            row["process_to_color_ms"] = visible
         if ready is not None:
             row["gui_idle_ms"] = ready
         return row
@@ -116,7 +150,7 @@ def main():
     for label, case in sorted({(r["group"],r["case"]) for r in rows}):
         selected = [r for r in rows if r["group"] == label and r["case"] == case and not r["exit"]]
         group = {"successes":len(selected), "attempts":a.samples}
-        for field in ("wall_ms", "gui_idle_ms", "first_frame_stats_ms", "first_audio_stats_ms", "rss_bytes",
+        for field in ("wall_ms", "gui_idle_ms", "process_to_color_ms", "first_frame_stats_ms", "first_audio_stats_ms", "rss_bytes",
                       "private_bytes", "page_faults", "io_read_bytes", "io_write_bytes", "cpu_avg_one_core_pct",
                       "cpu_peak_one_core_pct", "lost_pictures"):
             values = sorted(r[field] for r in selected if r.get(field, -1) >= 0)

@@ -137,7 +137,7 @@ def control_tests(prefix, stage, report_dir, env, summary, run):
               "-Wall", "-Wextra", "-Werror"]
     if summary["architecture"] == "x86":
         common.append("-march=i686")
-    libraries = ["-static-libgcc", "-Wl,--no-insert-timestamp", "-luser32", "-lgdi32", "-lshell32"]
+    libraries = ["-static-libgcc", "-Wl,--no-insert-timestamp", "-luser32", "-lgdi32", "-lshell32", "-lwinhttp"]
     builds = [
         ("engine_fixture", ["tests/engine_fixture.c"], ["-municode"], controls / "engine_fixture.exe"),
         ("engine", ["tests/engine_test.c", "src/engine.c", "src/engine_worker.c", "src/engine_process.c", "src/os_detect.c"], ["-municode", "-DENGINE_TEST_TIMEOUT_MS=5000"], controls / "engine_test.exe"),
@@ -255,10 +255,10 @@ def main():
                    "-D_WIN32_WINNT=0x0501", "-DWINVER=0x0501", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-flto"]
         if not args.surrogate_x64:
             command += ["-march=i686", "-fno-asynchronous-unwind-tables", "-fno-unwind-tables"]
-        command += ["src/main.c", "src/player.c", "src/engine.c", "src/os_detect.c", "src/settings.c", "src/ui.c", "src/stream_cache.c", "src/engine_worker.c", "src/engine_process.c", str(resource),
+        command += ["src/main.c", "src/bridge_client.c", "src/player.c", "src/engine.c", "src/os_detect.c", "src/settings.c", "src/ui.c", "src/stream_cache.c", "src/engine_worker.c", "src/engine_process.c", str(resource),
                     "-mwindows", "-static-libgcc", "-s",
                     "-Wl,--gc-sections,--no-insert-timestamp,--major-os-version,5,--minor-os-version,1,--major-subsystem-version,5,--minor-subsystem-version,1",
-                    "-luser32", "-lgdi32", "-lshell32", "-o", str(stage / "TubeLiviano.exe")]
+                    "-luser32", "-lgdi32", "-lshell32", "-lwinhttp", "-o", str(stage / "TubeLiviano.exe")]
         run(command, "compile.log")
         if architecture(stage / "TubeLiviano.exe") != (0x8664 if args.surrogate_x64 else 0x14c):
             raise RuntimeError("Compiler produced the wrong executable architecture")

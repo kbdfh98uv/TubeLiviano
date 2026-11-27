@@ -12,7 +12,9 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import select
+import ssl
 import signal
 import socket
 import subprocess
@@ -126,7 +128,7 @@ def drain_stderr(pipe, tail: bytearray) -> None:
 
 
 def ffmpeg_command(executable: str, sources: list[str], height: int,
-                   realtime: bool = True) -> list[str]:
+                   realtime: bool = True, copy: bool = False) -> list[str]:
     if height not in HEIGHTS or not 1 <= len(sources) <= 2:
         raise ValueError("Perfil o cantidad de entradas inválidos")
     command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin"]
@@ -135,30 +137,62 @@ def ffmpeg_command(executable: str, sources: list[str], height: int,
             command += ["-re"]
         if source.startswith(("http://", "https://")):
             command += ["-rw_timeout", "15000000"]
+        if source.startswith("https://"):
+            command += ["-tls_verify", "1"]
+            ca = ssl.get_default_verify_paths().cafile
+            if ca:
+                command += ["-ca_file", ca]
         command += ["-i", source]
-    command += ["-map", "0:v:0", "-map", "1:a:0?" if len(sources) == 2 else "0:a:0?",
-                "-vf", f"scale=-2:trunc(min({height}\\,ih)/2)*2,fps=24",
+    command += ["-map", "0:v:0", "-map", "1:a:0?" if len(sources) == 2 else "0:a:0?"]
+    if copy:
+        command += ["-c", "copy"]
+    else:
+        command += ["-vf", f"scale=-2:trunc(min({height}\\,ih)/2)*2,fps=24",
                 "-c:v", "libx264", "-profile:v", "baseline", "-level:v", "3.0",
                 "-pix_fmt", "yuv420p", "-preset", "veryfast", "-tune", "zerolatency",
                 "-threads", "2", "-bf", "0", "-g", "48", "-keyint_min", "24",
                 "-sc_threshold", "0", "-b:v", {144: "150k", 240: "280k", 360: "500k"}[height],
                 "-maxrate", {144: "200k", 240: "400k", 360: "700k"}[height],
                 "-bufsize", "700k", "-c:a", "aac", "-b:a", "64k", "-ac", "2",
-                "-ar", "44100", "-f", "mpegts", "-muxdelay", "0", "-muxpreload", "0",
+                "-ar", "44100"]
+    command += ["-f", "mpegts", "-muxdelay", "0", "-muxpreload", "0",
                 "-flush_packets", "1", "pipe:1"]
     return command
 
 
-def resolver_command(options, url: str) -> list[str]:
-    selector = ("bestvideo[height<=720]+bestaudio/"
-                "best[height<=720][vcodec!=none][acodec!=none]")
+def compatible(formats, height):
+    """Copy only a known, small Baseline AVC/AAC-LC combination."""
+    if len(formats) not in (1, 2):
+        return False
+    v, a = formats[0], formats[-1]
+    def within(value, limit):
+        return type(value) in (int, float) and 0 < value <= limit
+    rate = {144: 264, 240: 464, 360: 764}[height]
+    return (re.fullmatch(r'avc1\.42[0-9a-fA-F]{2}(?:0[ab-cA-C]|1[0-9a-eA-E])', str(v.get('vcodec'))) is not None
+            and a.get('acodec') == 'mp4a.40.2' and within(v.get('height'), height)
+            and within(v.get('width'), {144: 256, 240: 432, 360: 640}[height])
+            and within(v.get('fps'), 30) and within(v.get('tbr'), rate)
+            and (len(formats) == 1 or (within(a.get('tbr'), 128) and v['tbr'] + a['tbr'] <= rate))
+            and all(f.get('protocol') in ('http', 'https') for f in formats))
+
+
+def resolver_command(options, url: str, height=240) -> list[str]:
+    selector = (f"best[height<={height}][fps<=30][vcodec^=avc1.42][acodec=mp4a.40.2]/"
+                f"bestvideo[height<={height}][fps<=30][vcodec^=avc1.42]+bestaudio[acodec=mp4a.40.2]/"
+                "bestvideo[height<=720]+bestaudio/best[height<=720][vcodec!=none][acodec!=none]")
     command = [options.yt_dlp, "--ignore-config", "--no-playlist", "--no-warnings",
-               "--socket-timeout", "15", "--retries", "1", "--no-progress",
-               "--skip-download"]
+               "--socket-timeout", "15", "--retries", "1", "--no-progress", "--skip-download",
+               "--use-extractors", "youtube", "--encoding", "utf-8"]
     if options.js_runtime:
-        # Keep runtime:path a single argv item; never run a shell command.
         command += ["--js-runtimes", options.js_runtime]
-    return command + ["-f", selector, "-g", "--", url]
+    fields = "%(.{url,vcodec,acodec,height,width,fps,tbr,protocol,requested_formats})j"
+    return command + ["-f", selector, "--print", fields, "--", url]
+
+
+def search_command(options, query, limit):
+    return [options.yt_dlp, "--ignore-config", "--no-warnings", "--flat-playlist", "--skip-download",
+            "--socket-timeout", "12", "--extractor-retries", "0", "--encoding", "utf-8",
+            "--print", "%(.{id,title,channel,uploader,duration})j", "--", f"ytsearch{limit}:{query}"]
 
 
 class BridgeServer(ThreadingHTTPServer):
@@ -225,11 +259,8 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             return True
 
-    def resolve(self, url):
-        opts = self.server.options
-        if opts.test_file:
-            return [str(Path(opts.test_file).resolve())]
-        process = self.server.start_process(resolver_command(opts, url))
+    def extract(self, command, max_bytes):
+        process = self.server.start_process(command)
         tail = bytearray()
         errors = threading.Thread(target=drain_stderr, args=(process.stderr, tail), daemon=True)
         errors.start()
@@ -252,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                 if chunk is None:
                     break
                 data.extend(chunk)
-                if len(data) > 65536:
+                if len(data) > max_bytes:
                     raise BridgeError("La respuesta de yt-dlp superó el límite")
             try:
                 result = process.wait(timeout=2)
@@ -262,18 +293,44 @@ class Handler(BaseHTTPRequestHandler):
                 suffix = " (HTTP 429)" if b"429" in tail else ""
                 raise BridgeError("YouTube no permitió resolver el video" + suffix +
                                   ". Actualice yt-dlp; puede requerir verificación en la PC puente.")
-            urls = data.decode("utf-8").strip().splitlines()
-            if not 1 <= len(urls) <= 2 or any(
-                not value.startswith(("http://", "https://")) or any(ord(c) < 32 for c in value)
-                for value in urls
-            ):
-                raise BridgeError("yt-dlp devolvió streams no válidos")
-            return urls
+            return data.decode("utf-8")
         finally:
             stopped.set()
             self.server.stop_process(process)
             reader.join(timeout=2)
             errors.join(timeout=2)
+
+    def resolve(self, url, height):
+        opts = self.server.options
+        if opts.test_file:
+            return [str(Path(opts.test_file).resolve())], False
+        try:
+            info = json.loads(self.extract(resolver_command(opts, url, height), 256 * 1024))
+            formats = info.get("requested_formats") or [info]
+            urls = [f["url"] for f in formats]
+            if not 1 <= len(urls) <= 2 or any(
+                not isinstance(u, str) or not u.startswith(("https://", "http://"))
+                or any(ord(c) <= 32 for c in u) for u in urls
+            ):
+                raise ValueError
+            return urls, compatible(formats, height)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise BridgeError("El motor devolvió datos de formato inválidos") from exc
+
+    def search(self, query):
+        term = query.get("q", [""])[0].strip()
+        limit = query.get("limit", ["12"])[0]
+        if not term or len(term) > 2048 or any(ord(c) < 32 for c in term) or limit not in ("6", "12"):
+            return self.answer(400, "Consulta o límite inválido")
+        if not self.server.busy.acquire(blocking=False):
+            return self.answer(503, "El puente está ocupado")
+        try:
+            result = self.extract(search_command(self.server.options, term, int(limit)), 128 * 1024)
+            self.answer(200, result)
+        except (BridgeError, FileNotFoundError, UnicodeError):
+            self.answer(502, "Falló la búsqueda en el puente")
+        finally:
+            self.server.busy.release()
 
     def do_GET(self):
         try:
@@ -294,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             return self.answer(200, json.dumps({"app": "TubeLiviano", "version": "0.5",
                                                "heights": list(HEIGHTS), "busy": self.server.busy.locked()}))
+        if parsed.path == "/search":
+            return self.search(query)
         if parsed.path != "/play":
             return self.answer(404, "Use /play?url=URL_YOUTUBE&height=240")
         url = query.get("url", [""])[0]
@@ -312,8 +371,8 @@ class Handler(BaseHTTPRequestHandler):
         reader = errors = None
         headers_sent = False
         try:
-            sources = self.resolve(url)
-            process = self.server.start_process(ffmpeg_command(opts.ffmpeg, sources, height))
+            sources, copy = self.resolve(url, height)
+            process = self.server.start_process(ffmpeg_command(opts.ffmpeg, sources, height, copy=copy))
             output = queue.Queue(maxsize=4)
             tail = bytearray()
             reader = threading.Thread(target=pipe_reader, args=(process.stdout, output, stopped), daemon=True)
@@ -341,6 +400,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Connection", "close")
                     self.send_header("X-TubeLiviano-Profile", str(height))
+                    self.send_header("X-TubeLiviano-Video", "copy" if copy else "transcode")
                     self.end_headers()
                     headers_sent = True
                 self.wfile.write(chunk)

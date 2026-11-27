@@ -12,13 +12,13 @@ typedef struct {
 } PlayerStats; /* libvlc_media_stats_t, VLC 3 ABI */
 typedef struct {
     int cache_ms, prefetch_kib, decoder_threads, volume;
-    BOOL muted;
+    BOOL muted, hardware_video;
 } PlayerOptions;
 /* Decoder/cache changes take effect on the next open. Audio changes also apply
  * to the current player when its controller is idle. NULL restores defaults. */
 void player_configure(const PlayerOptions *options);
 /* Nonblocking first-use preparation; OPEN can queue while DLL/core loading runs.
- * Only call in response to explicit playback intent, not on application start. */
+ * Called for playback or the opt-in local prewarm during search. */
 BOOL player_prepare(const WCHAR *base, HWND video, BOOL test, WCHAR *err, size_t cap);
 /* TRUE while the controller prepares or rebuilds its native core. */
 BOOL player_preparing(void);

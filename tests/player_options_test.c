@@ -147,7 +147,7 @@ int main(void)
     HMODULE fixture;
     FARPROC export;
     PlayerStats stats;
-    PlayerOptions options={900,64,2,41,FALSE};
+    PlayerOptions options={900,64,2,41,FALSE,FALSE};
     LONG main_thread=(LONG)GetCurrentThreadId(),pauses;
     DWORD start;
     int i;

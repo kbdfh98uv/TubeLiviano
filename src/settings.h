@@ -19,6 +19,8 @@ typedef struct {
     int search_timeout_s;     /* 30, 60, 120 (default) */
     int resolve_timeout_s;    /* 30, 60, 90 (default) */
     int mode;                 /* 0 direct, 1 bridge */
+    int worker_idle_s;
+    BOOL keep_after_play, signature_cache, prewarm_player, hardware_video;
     BOOL remember_size;
     int width, height;        /* normal outer window size */
     WCHAR bridge_url[256];    /* query token is session-only, never written */
