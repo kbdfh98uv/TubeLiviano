@@ -1,0 +1,135 @@
+"""Measure packaged PE32 programs on Windows; no accounts or cookies needed."""
+import argparse
+import csv
+import ctypes
+import json
+import math
+import platform
+import statistics
+import subprocess
+import tempfile
+import time
+from collections import defaultdict
+from pathlib import Path
+
+import psutil
+
+
+def sample(cmd, cwd, directory, timeout=18):
+    started = time.perf_counter()
+    ready = None
+    peak = defaultdict(int)
+    last_cpu = {}
+    max_cpu = 0
+    previous = started, 0
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        child = subprocess.Popen(cmd, cwd=cwd, stdout=out, stderr=err)
+        root = psutil.Process(child.pid)
+        while child.poll() is None:
+            now = time.perf_counter()
+            if now - started > timeout:
+                for p in root.children(recursive=True):
+                    try:
+                        p.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+                child.kill()
+                child.wait()
+                raise TimeoutError(cmd[0])
+            if ready is None and directory is not None and ctypes.windll.user32.WaitForInputIdle(int(child._handle), 0) == 0:
+                ready = round((now - started) * 1000)
+            measures = defaultdict(int)
+            try:
+                processes = [root, *root.children(recursive=True)]
+            except psutil.NoSuchProcess:
+                processes = []
+            for proc in processes:
+                try:
+                    with proc.oneshot():
+                        mem = proc.memory_info()
+                        measures["rss_bytes"] += mem.rss
+                        measures["private_bytes"] += mem.private
+                        measures["page_faults"] += mem.num_page_faults
+                        io = proc.io_counters()
+                        measures["io_read_bytes"] += io.read_bytes
+                        measures["io_write_bytes"] += io.write_bytes
+                        measures["threads"] += proc.num_threads()
+                        measures["processes"] += 1
+                        cpu = proc.cpu_times()
+                        last_cpu[proc.pid] = cpu.user + cpu.system
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+            for k, v in measures.items():
+                peak[k] = max(peak[k], v)
+            elapsed = now - previous[0]
+            if elapsed >= .1:
+                max_cpu = max(max_cpu, (sum(last_cpu.values()) - previous[1]) * 100 / elapsed)
+                previous = now, sum(last_cpu.values())
+            time.sleep(.02)
+        duration = time.perf_counter() - started
+        row = dict(exit=child.returncode, wall_ms=round(duration*1000), **peak,
+                   cpu_avg_one_core_pct=round(sum(last_cpu.values())*100/duration, 2),
+                   cpu_peak_one_core_pct=round(max_cpu, 2))
+        if ready is not None:
+            row["gui_idle_ms"] = ready
+        return row
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--baseline", type=Path, required=True)
+    p.add_argument("--candidate", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--samples", type=int, default=20)
+    p.add_argument("--engines-only", action="store_true")
+    a = p.parse_args()
+    assert a.samples >= 1
+    a.out.mkdir(parents=True, exist_ok=True)
+    rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp, "media.json")
+        for i in range(a.samples):
+            for case in ["extractor", "quickjs"] + ([] if a.engines_only else [144, 240, 360]):
+                stages = [("0.5.4", a.baseline.resolve()), ("0.5.5", a.candidate.resolve())]
+                if i % 2:
+                    stages.reverse()
+                for label, stage in stages:
+                    report.unlink(missing_ok=True)
+                    if case == "extractor":
+                        cmd = [stage/"engines/modern/yt-dlp.exe", "--ignore-config", "--version"]
+                    elif case == "quickjs":
+                        cmd = [stage/"runtimes/qjs.exe", "-e", "1+1"]
+                    else:
+                        cmd = [stage/"TubeLiviano.exe", "--self-test-media", stage/f"media/prueba-{case}.mp4",
+                               "--report", report, "--test-ms", "2200"]
+                    row = sample(cmd, stage, None if isinstance(case,str) else stage)
+                    if report.exists():
+                        row.update(json.loads(report.read_text()))
+                    rows.append(dict(group=label, case=str(case), run=i+1, **row))
+                    if row["exit"] or (isinstance(case,int) and not row.get("passed")):
+                        print("Playback or executable failure", label, case, row, flush=True)
+    with (a.out/"samples.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, sorted(set().union(*(row.keys() for row in rows))))
+        writer.writeheader()
+        writer.writerows(rows)
+    groups = {}
+    for label, case in sorted({(r["group"],r["case"]) for r in rows}):
+        selected = [r for r in rows if r["group"] == label and r["case"] == case and not r["exit"]]
+        group = {"successes":len(selected), "attempts":a.samples}
+        for field in ("wall_ms", "gui_idle_ms", "first_frame_stats_ms", "first_audio_stats_ms", "rss_bytes",
+                      "private_bytes", "page_faults", "io_read_bytes", "io_write_bytes", "cpu_avg_one_core_pct",
+                      "cpu_peak_one_core_pct", "lost_pictures"):
+            values = sorted(r[field] for r in selected if r.get(field, -1) >= 0)
+            if values:
+                group[field] = [statistics.median(values), values[math.ceil(.95*len(values))-1]]
+        groups[label+"/"+case] = group
+    summary = dict(host=platform.platform(), processor=platform.processor(), RAM=psutil.virtual_memory().total,
+                   scope="Fresh process, OS cache uncontrolled, offline clips, dummy audio. Time pair: median/p95.",
+                   groups=groups)
+    (a.out/"summary.json").write_text(json.dumps(summary, indent=2))
+    print(json.dumps(summary), flush=True)
+    return int(any(r["exit"] or r.get("passed") is False for r in rows))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

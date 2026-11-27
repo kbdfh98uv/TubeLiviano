@@ -1,0 +1,45 @@
+name: Windows x86 performance
+on:
+  workflow_dispatch:
+  push:
+    branches: [perf/tubeliviano-0.5.5]
+    paths:
+      - '.github/workflows/windows-performance.yml'
+      - 'scripts/bench-windows.py'
+      - 'releases/TubeLiviano_0.5.5.exe'
+      - 'plugins/**'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseline = 'releases/TubeLiviano_Portable_0.5.4_x86.zip'
+          $line = Get-Content releases/SHA256SUMS.txt | Where-Object { $_ -match 'TubeLiviano_Portable_0\.5\.4_x86\.zip$' }
+          if ((Get-FileHash $baseline).Hash -ne ($line -split '\s+')[0]) { throw 'Baseline checksum' }
+          Expand-Archive $baseline base
+          Copy-Item base candidate -Recurse
+          $url = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp_win_x86.zip'
+          Invoke-WebRequest $url -OutFile modern.zip
+          if ((Get-FileHash modern.zip).Hash -ne 'e2898afd51c029d23c58de60cd8446b110dd3aa121b3e4149bafcee3356c59c0') { throw 'Engine checksum' }
+          Expand-Archive modern.zip modern
+          Copy-Item modern/_internal candidate/TubeLiviano/engines/modern -Recurse
+          Copy-Item modern/yt-dlp*.exe candidate/TubeLiviano/engines/modern/yt-dlp.exe -Force
+          python -m pip install psutil==7.1.3
+          if (Test-Path releases/TubeLiviano_0.5.5.exe) {
+            Copy-Item releases/TubeLiviano_0.5.5.exe candidate/TubeLiviano/TubeLiviano.exe -Force
+            Copy-Item plugins/* candidate/TubeLiviano/plugins -Recurse -Force
+            python scripts/bench-windows.py --baseline base/TubeLiviano --candidate candidate/TubeLiviano --out evidence
+          } else {
+            python scripts/bench-windows.py --baseline base/TubeLiviano --candidate candidate/TubeLiviano --out evidence --engines-only
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-x86-measurements
+          path: evidence/
