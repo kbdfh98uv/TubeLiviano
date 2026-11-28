@@ -1,4 +1,4 @@
-# Puente opcional · TubeLiviano 0.5
+# Puente opcional · TubeLiviano 0.6.0
 
 Este componente se ejecuta **en otra PC potente** de la red. La netbook continúa
 ejecutando únicamente TubeLiviano/VLC nativos; no necesita Python ni FFmpeg.
@@ -103,3 +103,5 @@ transcodificador al desconectar. Esto no mide la fluidez en el Atom N270 real ni
 la relación de bytes recibidos del modo directo.
 
 Código propio bajo MIT; FFmpeg y yt-dlp conservan sus respectivas licencias.
+
+En 0.6.0 se conservan hasta cuatro búsquedas y dos resoluciones recientes en RAM durante 60 segundos, sin renovar la expiración al reutilizar. Reintentar envía `fresh=1`. Si una URL reutilizada falla antes del primer dato, se resuelve una vez de nuevo; no se almacenan videos ni se omite la validación TLS.

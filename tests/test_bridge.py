@@ -9,11 +9,30 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("bridge_server", ROOT / "bridge" / "server.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
+
+
+class RecentCacheTests(unittest.TestCase):
+    def test_lru_expiry_without_renewal_and_remove(self):
+        now = [0.]
+        c = bridge.RecentCache(2, clock=lambda: now[0])
+        c.put("a", "one")
+        c.put("b", "two")
+        now[0] = 59
+        self.assertEqual(c.get("a"), "one")
+        c.put("c", "three")
+        self.assertIsNone(c.get("b"))
+        now[0] = 60
+        self.assertIsNone(c.get("a"))
+        c.remove("c")
+        self.assertIsNone(c.get("c"))
+        c.put("expired", "x", created=0)
+        self.assertIsNone(c.get("expired"))
 
 
 class BridgeValidation(unittest.TestCase):
@@ -67,6 +86,24 @@ class RunningBridge:
 
 
 class BridgeHTTP(unittest.TestCase):
+    def test_search_cache_and_fresh(self):
+        runner = RunningBridge(token="test-token")
+        self.addCleanup(runner.close)
+        with patch.object(bridge.Handler, "extract", return_value='{"id":"abcdefghijk","title":"test"}\n') as extract:
+            for fresh, expected in [("", 1), ("", 1), ("&fresh=1", 2), ("", 2)]:
+                conn = runner.connection()
+                try:
+                    conn.request("GET", "/search?token=test-token&q=test&limit=6" + fresh)
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertIn(b"abcdefghijk", response.read())
+                finally:
+                    conn.close()
+                deadline = time.monotonic() + 2
+                while runner.server.busy.locked() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertEqual(extract.call_count, expected)
+
     def test_health_auth_and_bad_inputs(self):
         runner = RunningBridge(token="test-token")
         self.addCleanup(runner.close)
@@ -140,6 +177,35 @@ class BridgeStreaming(unittest.TestCase):
                 while runner.server.busy.locked() and time.monotonic() < deadline:
                     time.sleep(0.05)
                 self.assertFalse(runner.server.busy.locked())
+
+    def test_repeated_play_skips_resolver_and_recovers_stale(self):
+        runner = RunningBridge()
+        self.addCleanup(runner.close)
+        key = ("https://youtu.be/offline", 240)
+        def play(fresh=""):
+            connection = runner.connection()
+            try:
+                connection.request("GET", "/play?url=https://youtu.be/offline&height=240" + fresh)
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read(188)[0], 0x47)
+                response.read()
+            finally:
+                connection.close()
+            deadline = time.monotonic() + 5
+            while runner.server.busy.locked() and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertFalse(runner.server.busy.locked())
+        with patch.object(bridge.Handler, "resolve", return_value=([str(self.clip)], False)) as resolve:
+            play()
+            self.assertEqual(resolve.call_count, 1)
+            play()
+            self.assertEqual(resolve.call_count, 1)
+            runner.server.stream_cache.put(key, ((str(self.clip) + ".missing",), False))
+            play()
+            self.assertEqual(resolve.call_count, 2)
+            play("&fresh=1")
+            self.assertEqual(resolve.call_count, 3)
 
     def test_early_output_and_disconnect_kills_transcoder(self):
         runner = RunningBridge(self.long_clip)
