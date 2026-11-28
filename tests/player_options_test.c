@@ -63,6 +63,21 @@ static void async_missing_retry(const WCHAR *source)
     player_close(); CHECK(wait_closed());
     CHECK(DeleteFileW(file)); CHECK(RemoveDirectoryW(folder)); CHECK(RemoveDirectoryW(base));
 }
+static void no_redundant_stop(const WCHAR *base)
+{
+    WCHAR error[512]; LONG before = value(17);
+    player_configure(NULL);
+    CHECK(player_prepare(base,NULL,TRUE,error,512)); CHECK(wait_state(5));
+    CHECK(player_open("first-open.mp4",NULL,TRUE,error,512)); CHECK(wait_state(3));
+    CHECK(value(17)==before);
+    player_stop(); CHECK(wait_state(5)); CHECK(value(17)==before+1);
+    CHECK(player_open("after-stop.mp4",NULL,TRUE,error,512)); CHECK(wait_state(3));
+    CHECK(value(17)==before+1);
+    CHECK(player_open("replace-active.mp4",NULL,TRUE,error,512)); CHECK(wait_state(3));
+    CHECK(value(17)==before+2);
+    player_close(); CHECK(wait_closed()); CHECK(value(17)==before+3);
+    CHECK(value(10)==0);
+}
 static void async_lifecycle(const WCHAR *base, LONG main_thread)
 {
     WCHAR error[512]; PlayerStats stats;
@@ -231,6 +246,7 @@ int main(void)
     CHECK(player_init(base,NULL,TRUE,error,512));
     CHECK(player_open("test-six.mp4",NULL,TRUE,error,512)); CHECK(wait_state(3));
     player_close(); CHECK(wait_closed()); CHECK(value(10)==0);
+    no_redundant_stop(base);
     async_lifecycle(base,main_thread);
     private_cache_options(base);
     FreeLibrary(fixture);

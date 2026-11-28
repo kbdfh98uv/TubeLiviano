@@ -20,11 +20,23 @@ def sample(cmd, cwd, directory, timeout=18):
     started = time.perf_counter()
     ready = visible = None
     user = ctypes.windll.user32
-    screen = user.GetDC(0) if directory is not None else None
+    user.GetDC.argtypes = [wintypes.HWND]
+    user.GetDC.restype = wintypes.HDC
+    user.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user.FindWindowW.restype = wintypes.HWND
+    user.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
     user.FindWindowExW.restype = wintypes.HWND
+    user.WaitForInputIdle.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    user.WaitForInputIdle.restype = wintypes.DWORD
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    ctypes.windll.gdi32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    ctypes.windll.gdi32.GetPixel.restype = wintypes.DWORD
     user.GetDlgItem.restype = wintypes.HWND
     user.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
     user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    screen = user.GetDC(0) if directory is not None else None
     peak = defaultdict(int)
     last_cpu = {}
     max_cpu = 0
@@ -65,7 +77,7 @@ def sample(cmd, cwd, directory, timeout=18):
                             col = ctypes.windll.gdi32.GetPixel(screen, rect.left+(rect.right-rect.left)*x//4,
                                                               rect.top+(rect.bottom-rect.top)*y//5)
                             rgb = [(col >> shift) & 255 for shift in (0,8,16)]
-                            colors += col != -1 and max(rgb) >= 150 and max(rgb)-min(rgb) >= 100
+                            colors += col != 0xffffffff and max(rgb) >= 150 and max(rgb)-min(rgb) >= 100
                     if colors >= 3:
                         visible = round((time.perf_counter()-started)*1000)
             measures = defaultdict(int)
@@ -136,9 +148,21 @@ def main():
                     else:
                         cmd = [stage/"TubeLiviano.exe", "--self-test-media", stage/f"media/prueba-{case}.mp4",
                                "--report", report, "--test-ms", "2200"]
-                    row = sample(cmd, stage, None if isinstance(case,str) else stage)
+                    try:
+                        row = sample(cmd, stage, None if isinstance(case,str) else stage)
+                    except TimeoutError:
+                        row = {"exit": -1, "error": "timeout"}
                     if report.exists():
-                        row.update(json.loads(report.read_text()))
+                        try:
+                            row.update(json.loads(report.read_text()))
+                        except (ValueError, OSError):
+                            row["error"] = "invalid media report"
+                    if isinstance(case, int):
+                        row["passed"] = (row.get("passed") is True and row.get("complete") is True
+                                         and row.get("first_frame_stats_ms", -1) >= 0
+                                         and row.get("first_audio_stats_ms", -1) >= 0)
+                        if row["passed"]:
+                            row["first_av_stats_ms"] = max(row["first_frame_stats_ms"], row["first_audio_stats_ms"])
                     rows.append(dict(group=label, case=str(case), run=i+1, **row))
                     if row["exit"] or (isinstance(case,int) and not row.get("passed")):
                         print("Playback or executable failure", label, case, row, flush=True)
@@ -148,9 +172,9 @@ def main():
         writer.writerows(rows)
     groups = {}
     for label, case in sorted({(r["group"],r["case"]) for r in rows}):
-        selected = [r for r in rows if r["group"] == label and r["case"] == case and not r["exit"]]
+        selected = [r for r in rows if r["group"] == label and r["case"] == case and not r["exit"] and r.get("passed", True)]
         group = {"successes":len(selected), "attempts":a.samples}
-        for field in ("wall_ms", "gui_idle_ms", "process_to_color_ms", "first_frame_stats_ms", "first_audio_stats_ms", "rss_bytes",
+        for field in ("wall_ms", "gui_idle_ms", "process_to_color_ms", "first_frame_stats_ms", "first_audio_stats_ms", "first_av_stats_ms", "rss_bytes",
                       "private_bytes", "page_faults", "io_read_bytes", "io_write_bytes", "cpu_avg_one_core_pct",
                       "cpu_peak_one_core_pct", "lost_pictures"):
             values = sorted(r[field] for r in selected if r.get(field, -1) >= 0)

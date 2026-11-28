@@ -255,7 +255,8 @@ static BOOL ensure_core(const PlayerOptions *options) {
 }
 
 static void stop_sync(void) {
-    if (mp) libvlc_media_player_stop(mp);
+    /* No input was assigned after a fresh prepare or an earlier STOP. */
+    if (mp && media) libvlc_media_player_stop(mp);
     EnterCriticalSection(&gate);
     if (media) { libvlc_media_release(media); media = NULL; }
     LeaveCriticalSection(&gate);

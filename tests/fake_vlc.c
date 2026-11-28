@@ -11,7 +11,7 @@ static volatile LONG instances, released, cache_ms, prefetch_kib, decoder_thread
 static volatile LONG volume, muted, media_cache, media_threads, live_player, live_media;
 static volatile LONG create_thread, release_thread, stop_thread, stopping, invalid_access, pauses;
 static DWORD started;
-static volatile LONG initializing, reset_cache, plays;
+static volatile LONG initializing, reset_cache, plays, stops;
 static DWORD option(const WCHAR *name)
 {
     WCHAR text[32];
@@ -74,6 +74,7 @@ API int __cdecl libvlc_media_player_play(void *player)
 API void __cdecl libvlc_media_player_stop(void *player)
 {
     (void)player;
+    InterlockedIncrement(&stops);
     stop_thread=(LONG)GetCurrentThreadId(); stopping=1;
     if(InterlockedExchange(&running,0))Sleep(option(L"TL_FAKE_VLC_STOP_MS"));
     stopping=0;
@@ -110,6 +111,7 @@ API LONG __cdecl tl_fake_vlc_value(int key)
         case 9:return release_thread; case 10:return invalid_access; case 11:return stop_thread;
         case 12:return media_threads; case 13:return pauses;
         case 14:return plays; case 15:return reset_cache; case 16:return initializing;
+        case 17:return stops;
     }
     return -1;
 }

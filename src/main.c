@@ -493,9 +493,12 @@ static void tick(void) {
     }
     s = player_state();
     if(player_preparing()) started=last_progress=GetTickCount();
-    PlayerStats progress;
+    PlayerStats progress = {0};
     BOOL tracking = s<=2 || (playback_cached && !cached_ready) || (tracing && observed!=15);
-    if (tracking && player_stats(&progress)) {
+    BOOL proof_needed = (candidate_pending || (playback_cached && !cached_ready)) && s!=7;
+    /* One coherent snapshot per tick, including tests and cache proof. */
+    BOOL have_stats = (tracking || proof_needed || testmode) && player_stats(&progress);
+    if (tracking && have_stats) {
         if (progress.read_bytes != progress_bytes) {
             last_progress = GetTickCount(); progress_bytes = progress.read_bytes;
         }
@@ -508,11 +511,10 @@ static void tick(void) {
 #undef OBSERVE
         }
     }
-    if((candidate_pending || (playback_cached && !cached_ready)) && s!=7) {
-        PlayerStats proof;
-        if(player_stats(&proof) && proof.displayed_pictures>0) {
+    if(proof_needed) {
+        if(have_stats && progress.displayed_pictures>0) {
             /* Visible cached video is progress even if its audio slave is late. */
-            if(candidate_pending && proof.played_abuffers>0) {
+            if(candidate_pending && progress.played_abuffers>0) {
                 stream_cache_put(&stream_cache,candidate_url,candidate_height,candidate_resolved,&candidate_streams);
                 candidate_pending=FALSE;
             }
@@ -520,7 +522,7 @@ static void tick(void) {
         }
     }
     if (testmode) {
-        player_stats(&final_stats);
+        final_stats = progress;
         if (!first_frame && final_stats.displayed_pictures > 0) {
             first_stats = final_stats; first_frame = TRUE;
             first_frame_ms=(int)(GetTickCount()-test_started);
