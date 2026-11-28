@@ -127,6 +127,8 @@ def main():
     p.add_argument("--candidate", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--samples", type=int, default=20)
+    p.add_argument("--baseline-label", default="0.5.4")
+    p.add_argument("--candidate-label", default="0.6.0")
     p.add_argument("--engines-only", action="store_true")
     a = p.parse_args()
     assert a.samples >= 1
@@ -136,7 +138,7 @@ def main():
         report = Path(tmp, "media.json")
         for i in range(a.samples):
             for case in ["extractor", "quickjs"] + ([] if a.engines_only else [144, 240, 360]):
-                stages = [("0.5.4", a.baseline.resolve()), ("0.5.5", a.candidate.resolve())]
+                stages = [(a.baseline_label, a.baseline.resolve()), (a.candidate_label, a.candidate.resolve())]
                 if i % 2:
                     stages.reverse()
                 for label, stage in stages:
