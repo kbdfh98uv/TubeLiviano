@@ -1,0 +1,71 @@
+name: Portable x86 test candidate
+on:
+  push:
+    branches: [perf/tubeliviano-0.6.0]
+    paths: ['.github/workflows/portable-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test-portable:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          install: make mingw-w64-i686-gcc mingw-w64-i686-binutils
+      - name: Build current source and controller regression
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          # MSYS2 MINGW32 installs native tools in /mingw32/bin, not
+          # necessarily the prefixed cross-tool aliases used on Linux.
+          export PATH="/mingw32/bin:$PATH"
+          cc="$(command -v gcc)"
+          rc="$(command -v windres || command -v i686-w64-mingw32-windres)"
+          test "$("$cc" -dumpmachine)" = i686-w64-mingw32
+          "$cc" --version
+          "$rc" --version
+          mkdir -p evidence build/controller-test/vlc
+          make TOOLCHAIN=gcc PREFIX= CC="$cc" WINDRES="$rc" 2>&1 | tee evidence/build.log
+          "$cc" -std=c99 -DUNICODE -D_UNICODE -static-libgcc -shared tests/fake_vlc.c -o build/controller-test/vlc/libvlc.dll
+          "$cc" -std=c99 -DUNICODE -D_UNICODE -Wall -Wextra -Werror -static-libgcc tests/player_options_test.c src/player.c -luser32 -lgdi32 -o build/controller-test/player_options_test.exe
+          build/controller-test/player_options_test.exe 2>&1 | tee evidence/controller-test.log
+          "$cc" -std=c99 -municode -Wall -Wextra -Werror -static-libgcc tests/latency_gui_test.c -o build/controller-test/latency_gui_test.exe
+          build/controller-test/latency_gui_test.exe "$(cygpath -w "$PWD/build/portable/TubeLiviano.exe")" "$(cygpath -w "$PWD/build/controller-test/vlc/libvlc.dll")" --report "$(cygpath -w "$PWD/evidence/latency-gui.json")" 2>&1 | tee evidence/latency-gui.log
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseline = 'releases/TubeLiviano_Portable_0.5.4_x86.zip'
+          $line = Get-Content releases/SHA256SUMS.txt | Where-Object { $_ -match 'TubeLiviano_Portable_0\.5\.4_x86\.zip$' }
+          if ((Get-FileHash $baseline).Hash -ne ($line -split '\s+')[0]) { throw 'Baseline checksum' }
+          Expand-Archive $baseline base
+          Copy-Item base candidate -Recurse
+          $url = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp_win_x86.zip'
+          Invoke-WebRequest $url -OutFile modern.zip
+          if ((Get-FileHash modern.zip).Hash -ne 'e2898afd51c029d23c58de60cd8446b110dd3aa121b3e4149bafcee3356c59c0') { throw 'Engine checksum' }
+          Expand-Archive modern.zip modern
+          Copy-Item modern/_internal candidate/TubeLiviano/engines/modern -Recurse
+          Copy-Item modern/yt-dlp*.exe candidate/TubeLiviano/engines/modern/yt-dlp.exe -Force
+          $stage = 'candidate/TubeLiviano'
+          Copy-Item build/portable/TubeLiviano.exe "$stage/TubeLiviano.exe" -Force
+          Copy-Item plugins/* "$stage/plugins" -Recurse -Force
+          foreach ($dir in @('src','scripts','tests','bridge','docs','plugins')) {
+            Remove-Item "$stage/source/$dir" -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item $dir "$stage/source/$dir" -Recurse -Force
+          }
+          Copy-Item Makefile "$stage/source/Makefile" -Force
+          Copy-Item README.md "$stage/source/README.md" -Force
+          $sha = (Get-FileHash "$stage/TubeLiviano.exe").Hash
+          @("EXPERIMENTAL 0.6.0 - NOT A RELEASE", "Source: $env:GITHUB_SHA", "Frontend SHA256: $sha", "Windows x86 build and synthetic regressions; XP/Atom and live YouTube unverified.", "Test overlay: 0.5.4 portable dependencies, updated modern engine and frontend; dependency manifest inherited from base is not a final 0.6.0 release manifest.", "Extract entire archive. Copy Diagnostico.cmd and diagnostic_plugins from separate diagnostic ZIP into TubeLiviano directory.") | Set-Content "$stage/TEST_CANDIDATE.txt"
+          New-Item -ItemType Directory -Force build/artifacts | Out-Null
+          Compress-Archive -Path $stage -DestinationPath build/artifacts/TubeLiviano_0.6.0_TEST_x86.zip -CompressionLevel Optimal
+          Get-FileHash build/artifacts/TubeLiviano_0.6.0_TEST_x86.zip | Format-List | Out-File build/artifacts/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TubeLiviano-0.6.0-TEST-x86
+          path: build/artifacts/
+          if-no-files-found: error
+          retention-days: 14
