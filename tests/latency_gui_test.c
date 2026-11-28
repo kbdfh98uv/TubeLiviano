@@ -102,9 +102,42 @@ static BOOL close_app(PROCESS_INFORMATION *process,DWORD timeout) {
     CloseHandle(process->hThread);CloseHandle(process->hProcess);ZeroMemory(process,sizeof(*process));app=NULL;
     return done && code==0;
 }
+/* BM_CLICK depends on activation/focus; hosted runners need not have an
+ * interactive foreground window. Test the actual BN_CLICKED handler instead. */
 static BOOL click(int id,DWORD timeout) {
     DWORD_PTR result=0;
-    return SendMessageTimeoutW(GetDlgItem(app,id),BM_CLICK,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,timeout,&result)!=0;
+    HWND button=GetDlgItem(app,id);
+    if(!button || !IsWindowEnabled(button))return FALSE;
+    return SendMessageTimeoutW(app,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),(LPARAM)button,
+                               SMTO_ABORTIFHUNG|SMTO_BLOCK,timeout,&result)!=0;
+}
+static BOOL set_query(const WCHAR *value) {
+    HWND edit=GetDlgItem(app,QUERY);
+    WCHAR check[2048];
+    DWORD_PTR result=0;
+    if(!edit || !SendMessageTimeoutW(edit,WM_SETTEXT,0,(LPARAM)value,
+          SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result) || !result)return FALSE;
+    if(!SendMessageTimeoutW(edit,WM_GETTEXT,CAP(check),(LPARAM)check,
+          SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result))return FALSE;
+    return !lstrcmpW(check,value);
+}
+static void log_status(void) {
+    HWND child=NULL; WCHAR name[32],message[1024]; DWORD_PTR result;
+    BOOL in_job=FALSE;
+    HANDLE process=OpenProcess(PROCESS_QUERY_INFORMATION,FALSE,app_pid);
+    if(process) {
+        IsProcessInJob(process,NULL,&in_job);
+        CloseHandle(process);
+    }
+    printf("Diagnostic: engine calls=%d; app in job=%d\n",calls(NULL),(int)in_job);
+    while((child=FindWindowExW(app,child,L"Static",NULL))!=NULL) {
+        if(!IsWindowVisible(child))continue;
+        GetClassNameW(child,name,CAP(name));
+        if(SendMessageTimeoutW(child,WM_GETTEXT,CAP(message),(LPARAM)message,
+                 SMTO_ABORTIFHUNG|SMTO_BLOCK,200,&result) && result)
+            printf("  %ls: %ls\n",name,message);
+    }
+    fflush(stdout);
 }
 static BOOL responsive(void) {
     DWORD before=GetTickCount(),elapsed;DWORD_PTR result=0;
@@ -120,10 +153,11 @@ static BOOL wait_ready(DWORD limit,BOOL probe) {
         if(probe)responsive();
         Sleep(10);
     }while(GetTickCount()-start<limit);
+    log_status();
     return FALSE;
 }
 static BOOL start_url(void) {
-    if(!SetWindowTextW(GetDlgItem(app,QUERY),youtube_url))return FALSE;
+    if(!set_query(youtube_url))return FALSE;
     return click(SEARCH,3000);
 }
 static void stop(void) {
@@ -134,7 +168,9 @@ static void normal_flow(void) {
     PROCESS_INFORMATION process;DWORD before;BOOL probed;
     CHECK(launch(&process));if(!process.hProcess)return;
     CHECK(await_app(&process));if(!app){CHECK(close_app(&process,3000));return;}
-    before=GetTickCount();CHECK(start_url());CHECK(wait_ready(7000,TRUE));first_ms=GetTickCount()-before;
+    before=GetTickCount();CHECK(start_url());
+    if(!wait_ready(7000,TRUE)){CHECK(FALSE);CHECK(close_app(&process,7000));return;}
+    CHECK(TRUE);first_ms=GetTickCount()-before;
     first_calls=calls(&probed);CHECK(first_calls==1);CHECK(!probed);
     CHECK(first_ms>=INIT_DELAY_MS-150 && first_ms<6500);
     if(!baseline)CHECK(blocked_probes==0);
@@ -177,6 +213,7 @@ static BOOL wait_search(void) {
            SendMessageW(GetDlgItem(app,RESULTS),LB_GETCOUNT,0,0)==1) return TRUE;
         Sleep(10);
     }while(GetTickCount()-start<6000);
+    log_status();
     return FALSE;
 }
 static void search_cache_flow(void) {
@@ -184,7 +221,7 @@ static void search_cache_flow(void) {
     DeleteFileW(engine_log);
     CHECK(launch(&process));if(!process.hProcess)return;
     CHECK(await_app(&process));if(!app){CHECK(close_app(&process,3000));return;}
-    CHECK(SetWindowTextW(GetDlgItem(app,QUERY),L"fixture search"));
+    CHECK(set_query(L"fixture search"));
     CHECK(click(SEARCH,1500)); CHECK(wait_search()); CHECK(calls(NULL)==1);
     before=GetTickCount();
     CHECK(click(SEARCH,1500)); CHECK(wait_search()); CHECK(calls(NULL)==1);
