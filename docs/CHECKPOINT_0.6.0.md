@@ -1,0 +1,45 @@
+# TubeLiviano 0.6.0 — desarrollo experimental
+
+Base: [0.5.5 7a3551e](https://github.com/kbdfh98uv/TubeLiviano/commit/7a3551eeea3d3bb136f82da109e603d9203ca327). [CI 0.5.5 aprobada](https://github.com/kbdfh98uv/TubeLiviano/actions/runs/46169373074): 412 checks sintéticos sin fallo, 20/20 clips por perfil, extractor moderno 1532,5→471,5 ms frente a 0.5.4. Windows Server 2022, no XP ni YouTube real.
+
+## Cambios
+
+- Búsqueda directa repetida: reutiliza resultados visibles exactos durante 60 s, mismo límite, sin segundo proceso ni conexión. Reintentar omite la caché.
+- Work: unión de resultados y URLs, evita reservar ambos buffers simultáneamente (aprox. 18,8 KiB por petición; 32 KiB se mantienen para las URLs).
+- Revisión de RAM disponible después de extraer, antes de retener el proceso.
+- Puente: cuatro búsquedas y dos resoluciones recientes en RAM, TTL 60 s no renovable. Una resolución solo se guarda al emitir primer bloque; no prueba A/V decodificado. Falla temprana de caché: un intento fresco. Reintentar fuerza consulta nueva.
+- CI compara 0.5.5 recompilada con 0.6.0, mismo motor y clips; pruebas sintéticas de búsqueda, caché y Puente con FFmpeg local. No se cambia XP, perfiles, búfer ni TLS.
+
+Pendiente: CI, auditoría de importaciones, pruebas XP SP3/Atom N270 512 MB, red real y reproducción YouTube. No hay nuevo EXE o ZIP publicado; no atribuir mejoras cuantitativas a esta rama hasta contar con mediciones.
+
+## Puerta de calidad: 28/11/2026
+
+[CI #1 0.6.0](https://github.com/kbdfh98uv/TubeLiviano/actions/runs/46170347316) compiló x86, pasó 412 controles sintéticos de VLC y 9 pruebas del Puente, pero falló 25 de 110 comprobaciones de integración GUI. No ejecutó el A/B. La causa final no está demostrada: el fixture no registró el extractor. [78b0a8a](https://github.com/kbdfh98uv/TubeLiviano/commit/78b0a8a788a6e5cfdec8e310990a7f33981c0d07) cambia solo el test: WM_SETTEXT/WM_GETTEXT verificado, WM_COMMAND/BN_CLICKED independiente de foco, diagnóstico del estado y del Job Object, sin deshabilitar el test ni modificar el frontend. [CI de corrección](https://github.com/kbdfh98uv/TubeLiviano/actions/runs/46170661356) pendiente. No continuar cambios productivos ni abrir PR hasta resolver.
+
+### Línea base verificada (mediana / p95)
+
+20 ensayos/grupo en [Windows Server 2022, 16 GiB](https://github.com/kbdfh98uv/TubeLiviano/actions/runs/46169373074). Clips locales, audio dummy y caché de OS no controlada. No extrapolar al Atom.
+
+| Métrica | 0.5.4 | 0.5.5 | 0.6.0 |
+| --- | ---: | ---: | ---: |
+| Arranque extractor --version (ms) | 1532,5 / 3016 | 471,5 / 503 | pendiente |
+| Primer color 144p (ms) | 505 / 654 | 578 / 633 | pendiente |
+| Primer color 240p (ms) | 577 / 623 | 571,5 / 622 | pendiente |
+| Primer color 360p (ms) | 577,5 / 613 | 582,5 / 645 | pendiente |
+| Primer A/V estadístico 240p (ms) | 406 / 407 | 406 / 407 | pendiente |
+| RSS pico extractor --version (MiB) | 43,8 / 44,1 | 37,0 / 37,4 | pendiente |
+| RSS pico clip 240p (MiB) | 35,9 / 36,1 | 35,9 / 36,0 | pendiente |
+| CPU media clip 240p (% de un núcleo) | 8,61 / 10,88 | 8,92 / 10,22 | pendiente |
+| Resolución real 240p | sin datos | 35833 ms (n=1, no CI) | pendiente |
+| Reproducción YouTube real | sin datos | HTTP 403 (n=1, no CI) | pendiente |
+
+### A y B: diagnóstico histórico, no evidencia A/B
+
+En docs/evidence/0.5.5/youtube-240.json: inicialización 65,6 ms, selector 1,7 ms, 5 peticiones de extracción registradas con 5017,6 + 9182,7 + 4646,8 + 4588,1 + 6527,7 ms hasta cabeceras; otras dos peticiones de medios devolvieron HTTP 403. DNS/TLS registrados suman 0 / 28,4 ms en las siete peticiones; las mediciones se anidan, no sumarlas como etapas exclusivas. Entorno concreto, sin 20 ensayos y sin causalidad del 403 demostrada. Clasificar por tipo de petición sin guardar URLs firmadas, medir descarga JS y descifrado por separado, distinguir reutilización del transporte y caché fría/caliente. Evaluar opciones oficiales de yt-dlp de una en una, conservar cliente predeterminado como referencia y respetar restricciones de acceso de YouTube. No paralelizar reintentos automáticamente sin medir carga, límites y cancelación; en Atom/512 MB puede ser contraproducente. No desactivar TLS ni usar cookies ajenas.
+
+### Método y criterios siguientes
+
+1. CI verde primero. Después, referencia de tres versiones en mismo runner y dependencias equivalentes cuando proceda; medir 20 intentos por celda intercalados y publicar CSV, mediana/p95/IQR, tasa de éxito, RAM y CPU. Para cada variante usar mismo vídeo y perfil, medir inicio real A/V y fallos; tiempos de extracción y primer byte son métricas distintas.
+2. Experimentar con una variable por commit de prueba, registrar antes/después en el commit de aceptación o reversión solo cuando CI produzca evidencia. No aceptar cambios por una única muestra ni eliminar funcionalidades.
+3. XP físico: probar portable candidato de CI en VM XP SP3 x86 y Atom N270/512 MB; clips 144/240/360, búsqueda directa y puente, cancelar/reintentar/cerrar, memoria de todo el árbol, paginación, sonido audible, cuadro visible y 20 repeticiones por condición. Windows 10/11 reales también pendientes. No usar un EXE candidato como release definitivo.
+4. No abrir PR hasta CI verde, revisión PE/imports y resultados revisados. No se ha medido el beneficio de las optimizaciones 0.6.0.

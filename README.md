@@ -1,4 +1,6 @@
-# TubeLiviano 0.5.4 · Win32 x86 portable
+# TubeLiviano · Win32 x86 portable
+
+**Rama experimental 0.6.0.** El enlace de descarga inferior corresponde a la versión estable 0.5.4; todavía no hay ZIP 0.6.0 validado. [Plan y cambios de 0.6.0](docs/CHECKPOINT_0.6.0.md).
 
 Cliente para ver videos con una ventana nativa Win32 y VLC 3 embebido. La interfaz
 se dibuja con GDI: inicio centrado, búsqueda, resultados en dos líneas, tema oscuro

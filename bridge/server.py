@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TubeLiviano 0.5 bridge, for a separate, reasonably powerful computer.
+"""TubeLiviano 0.6.0 bridge, for a separate, reasonably powerful computer.
 
 Python and FFmpeg are never required on the netbook. No third-party Python
 packages: yt-dlp and FFmpeg are normal executable dependencies on this host.
@@ -7,6 +7,7 @@ packages: yt-dlp and FFmpeg are normal executable dependencies on this host.
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import hmac
 import json
 import os
@@ -24,6 +25,41 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 HEIGHTS = (144, 240, 360)
+CACHE_TTL = 60.0
+
+
+class RecentCache:
+    """Bounded RAM-only cache; hits never extend signed URL lifetime."""
+    def __init__(self, limit, ttl=CACHE_TTL, clock=time.monotonic):
+        self.limit, self.ttl, self.clock = limit, ttl, clock
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def get(self, key):
+        with self.lock:
+            item = self.entries.get(key)
+            if item is None:
+                return None
+            if self.clock() - item[0] >= self.ttl:
+                del self.entries[key]
+                return None
+            self.entries.move_to_end(key)
+            return item[1]
+
+    def put(self, key, value, created=None):
+        with self.lock:
+            stamp = self.clock() if created is None else created
+            if self.clock() - stamp >= self.ttl:
+                return
+            self.entries[key] = (stamp, value)
+            self.entries.move_to_end(key)
+            while len(self.entries) > self.limit:
+                self.entries.popitem(last=False)
+
+    def remove(self, key):
+        with self.lock:
+            self.entries.pop(key, None)
+
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
                  "music.youtube.com", "youtu.be", "www.youtu.be"}
 
@@ -205,6 +241,8 @@ class BridgeServer(ThreadingHTTPServer):
         self.stopping = threading.Event()
         self.active_lock = threading.Lock()
         self.active: set[subprocess.Popen] = set()
+        self.search_cache = RecentCache(4)
+        self.stream_cache = RecentCache(2)
         super().__init__(address, Handler)
 
     def start_process(self, args):
@@ -231,7 +269,7 @@ class BridgeServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"  # EOF-framed MPEG-TS; VLC need not buffer to a size.
-    server_version = "TubeLivianoBridge/0.5"
+    server_version = "TubeLivianoBridge/0.6.0"
 
     def setup(self):
         super().setup()
@@ -322,10 +360,20 @@ class Handler(BaseHTTPRequestHandler):
         limit = query.get("limit", ["12"])[0]
         if not term or len(term) > 2048 or any(ord(c) < 32 for c in term) or limit not in ("6", "12"):
             return self.answer(400, "Consulta o límite inválido")
+        key = (term, limit)
+        fresh = query.get("fresh", ["0"])[0] == "1"
+        if not fresh:
+            hit = self.server.search_cache.get(key)
+            if hit is not None:
+                return self.answer(200, hit)
         if not self.server.busy.acquire(blocking=False):
             return self.answer(503, "El puente está ocupado")
         try:
+            if fresh:
+                self.server.search_cache.remove(key)
             result = self.extract(search_command(self.server.options, term, int(limit)), 128 * 1024)
+            if result.strip():
+                self.server.search_cache.put(key, result)
             self.answer(200, result)
         except (BridgeError, FileNotFoundError, UnicodeError):
             self.answer(502, "Falló la búsqueda en el puente")
@@ -349,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(token.encode(), opts.token.encode()):
                 return self.answer(401, "Token del puente incorrecto")
         if parsed.path == "/health":
-            return self.answer(200, json.dumps({"app": "TubeLiviano", "version": "0.5",
+            return self.answer(200, json.dumps({"app": "TubeLiviano", "version": "0.6.0",
                                                "heights": list(HEIGHTS), "busy": self.server.busy.locked()}))
         if parsed.path == "/search":
             return self.search(query)
@@ -366,13 +414,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(400, "Se requiere una URL HTTP(S) de YouTube")
         if not self.server.busy.acquire(blocking=False):
             return self.answer(503, "El puente está ocupado. Cancele el otro video y reintente.")
+        key = (url, height)
+        fresh = query.get("fresh", ["0"])[0] == "1"
+        try:
+            if fresh:
+                self.server.stream_cache.remove(key)
+            hit = None if opts.test_file or fresh else self.server.stream_cache.get(key)
+            if hit is not None:
+                try:
+                    self.stream(hit[0], hit[1], height, cached=True)
+                    return
+                except BridgeError:
+                    # No HTTP headers were sent; retry once with fresh URLs.
+                    self.server.stream_cache.remove(key)
+                    if self.disconnected():
+                        return
+            sources, copy = self.resolve(url, height)
+            stamp = time.monotonic()
+            def remember():
+                if not opts.test_file:
+                    self.server.stream_cache.put(key, (tuple(sources), copy), created=stamp)
+            self.stream(sources, copy, height, on_first=remember)
+        except (BridgeError, FileNotFoundError) as exc:
+            self.answer(502, str(exc))
+        finally:
+            self.server.busy.release()
+            self.close_connection = True
+
+    def stream(self, sources, copy, height, cached=False, on_first=None):
+        """Only failures before sending headers permit a fresh retry."""
         process = None
         stopped = threading.Event()
         reader = errors = None
         headers_sent = False
         try:
-            sources, copy = self.resolve(url, height)
-            process = self.server.start_process(ffmpeg_command(opts.ffmpeg, sources, height, copy=copy))
+            process = self.server.start_process(ffmpeg_command(self.server.options.ffmpeg, sources, height, copy=copy))
             output = queue.Queue(maxsize=4)
             tail = bytearray()
             reader = threading.Thread(target=pipe_reader, args=(process.stdout, output, stopped), daemon=True)
@@ -384,7 +460,8 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 if self.disconnected():
                     raise ConnectionAbortedError("Cliente desconectado")
-                if time.monotonic() - last_data > 30 or time.monotonic() > deadline:
+                wait_limit = 6 if cached and not headers_sent else 30
+                if time.monotonic() - last_data > wait_limit or time.monotonic() > deadline:
                     raise BridgeError("FFmpeg no produjo datos o excedió el límite de 4 horas")
                 try:
                     chunk = output.get(timeout=0.2)
@@ -394,7 +471,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not headers_sent:
                         raise BridgeError("FFmpeg no produjo imagen. Compruebe libx264/AAC y la fuente.")
                     break
-                if not headers_sent:
+                first = not headers_sent
+                if first:
                     self.send_response(200)
                     self.send_header("Content-Type", "video/mp2t")
                     self.send_header("Cache-Control", "no-store")
@@ -405,10 +483,12 @@ class Handler(BaseHTTPRequestHandler):
                     headers_sent = True
                 self.wfile.write(chunk)
                 self.wfile.flush()
+                if first and on_first:
+                    on_first()
                 last_data = time.monotonic()
-        except (BridgeError, FileNotFoundError) as exc:
+        except BridgeError:
             if not headers_sent:
-                self.answer(502, str(exc))
+                raise
         finally:
             stopped.set()
             self.server.stop_process(process)
@@ -416,8 +496,6 @@ class Handler(BaseHTTPRequestHandler):
                 reader.join(timeout=2)
             if errors:
                 errors.join(timeout=2)
-            self.server.busy.release()
-            self.close_connection = True
 
 
 def parser():
@@ -437,7 +515,7 @@ def main():
     if options.test_file and not Path(options.test_file).is_file():
         raise SystemExit("--test-file no existe")
     server = BridgeServer((options.host, options.port), options)
-    print(f"TubeLiviano puente 0.5 en {options.host}:{server.server_port}", flush=True)
+    print(f"TubeLiviano puente 0.6.0 en {options.host}:{server.server_port}", flush=True)
     if options.host not in ("127.0.0.1", "localhost", "::1"):
         print("Acceso LAN activado: no reenvíe este puerto a Internet. Configure el firewall local.", flush=True)
     try:

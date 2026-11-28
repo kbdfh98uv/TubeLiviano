@@ -56,7 +56,7 @@ BOOL bridge_search(const WCHAR *url, HANDLE cancel, DWORD timeout, int limit,
     u.lpszHostName = hostname; u.dwHostNameLength = 256;
     u.dwUrlPathLength = (DWORD)-1;
     if (!WinHttpCrackUrl(url, 0, 0, &u) || u.nScheme != INTERNET_SCHEME_HTTP) goto done;
-    session = WinHttpOpen(L"TubeLiviano/0.5.5", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+    session = WinHttpOpen(L"TubeLiviano/0.6.0", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
     if (!session || !WinHttpSetTimeouts(session, 8000, 8000, 8000, (int)timeout)) goto done;
     connection = WinHttpConnect(session, hostname, u.nPort, 0);
     if (!connection) goto done;
@@ -77,7 +77,7 @@ BOOL bridge_search(const WCHAR *url, HANDLE cancel, DWORD timeout, int limit,
     if (code != 200) {
         if (code == 401) lstrcpynW(error, L"El puente rechazó el token de sesión.", (int)cap);
         else if (code == 503) lstrcpynW(error, L"El puente está ocupado.", (int)cap);
-        else if (code == 404) lstrcpynW(error, L"Actualice el servidor puente a la versión 0.5.5.", (int)cap);
+        else if (code == 404) lstrcpynW(error, L"Actualice el servidor puente a la versión 0.6.0.", (int)cap);
         goto done;
     }
     data = malloc(SEARCH_BYTES + 1);
