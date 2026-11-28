@@ -478,7 +478,7 @@ BOOL engine_search(Engine *engine, const WCHAR *query, HANDLE cancel,
                    WCHAR *error, size_t cap)
 {
     WCHAR *search;
-    char *output = NULL, *line, *end;
+    char *output = NULL;
     size_t n;
     int limit = engine->search_limit == 6 ? 6 : ENGINE_MAX_RESULTS;
     DWORD timeout = engine->search_timeout_ms == 30000 || engine->search_timeout_ms == 60000
@@ -500,20 +500,29 @@ BOOL engine_search(Engine *engine, const WCHAR *query, HANDLE cancel,
         }
     } else if (!output) { HeapFree(GetProcessHeap(),0,search); return FALSE; }
     HeapFree(GetProcessHeap(), 0, search);
+    BOOL ok = engine_parse_results(output, limit, results, count, error, cap);
+    HeapFree(GetProcessHeap(), 0, output);
+    if (!ok) { engine_worker_stop(); engine->failure = ENGINE_FAILURE_OUTPUT; }
+    return ok;
+}
+
+BOOL engine_parse_results(const char *output, int limit, EngineResult *results, int *count,
+                          WCHAR *error, size_t cap)
+{
+    const char *line, *end;
+    *count = 0;
+    if (limit != 6 && limit != ENGINE_MAX_RESULTS) return FALSE;
     line = output;
     while (*line && *count < limit) {
         end = strchr(line, '\n'); if (!end) end = line + strlen(line);
         if (end != line && !parse_result(line, (size_t)(end - line), &results[*count])) {
-            engine_worker_stop();
-            engine->failure=ENGINE_FAILURE_OUTPUT;
             message(error, cap, L"El motor devolvio resultados invalidos. Reintente la busqueda.");
-            HeapFree(GetProcessHeap(), 0, output); *count = 0; return FALSE;
+            *count = 0; return FALSE;
         }
         if (end != line) ++*count;
         line = *end ? end + 1 : end;
     }
-    HeapFree(GetProcessHeap(), 0, output);
-    if (!*count) { engine_worker_stop(); engine->failure=ENGINE_FAILURE_OUTPUT; message(error, cap, L"Sin resultados. Reintente con otro titulo o pegue un enlace."); return FALSE; }
+    if (!*count) { message(error, cap, L"Sin resultados. Reintente con otro titulo o pegue un enlace."); return FALSE; }
     return TRUE;
 }
 

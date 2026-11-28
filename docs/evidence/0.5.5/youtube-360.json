@@ -1,0 +1,140 @@
+{
+  "height": 360,
+  "events": [
+    [
+      "compile_selector",
+      1.4
+    ],
+    [
+      "dns",
+      0.0
+    ],
+    [
+      "connect",
+      0.1
+    ],
+    [
+      "tls_handshake",
+      7.2
+    ],
+    [
+      "request_until_headers",
+      5307.8
+    ],
+    [
+      "dns",
+      0.0
+    ],
+    [
+      "connect",
+      0.1
+    ],
+    [
+      "tls_handshake",
+      1.8
+    ],
+    [
+      "request_until_headers",
+      5142.3
+    ],
+    [
+      "dns",
+      0.0
+    ],
+    [
+      "connect",
+      0.3
+    ],
+    [
+      "tls_handshake",
+      3.5
+    ],
+    [
+      "request_until_headers",
+      6014.5
+    ],
+    [
+      "dns",
+      0.0
+    ],
+    [
+      "connect",
+      0.2
+    ],
+    [
+      "tls_handshake",
+      3.5
+    ],
+    [
+      "request_until_headers",
+      4709.3
+    ],
+    [
+      "dns",
+      0.0
+    ],
+    [
+      "connect",
+      0.4
+    ],
+    [
+      "tls_handshake",
+      4.2
+    ],
+    [
+      "request_until_headers",
+      4503.1
+    ],
+    [
+      "dns",
+      0.2
+    ],
+    [
+      "connect",
+      0.1
+    ],
+    [
+      "tls_handshake",
+      4.3
+    ],
+    [
+      "request_until_headers",
+      5539.9
+    ],
+    [
+      "dns",
+      0.0
+    ],
+    [
+      "connect",
+      0.1
+    ],
+    [
+      "tls_handshake",
+      3.9
+    ],
+    [
+      "request_until_headers",
+      4667.4
+    ]
+  ],
+  "scope": "Host Python, real YouTube, public test video",
+  "init_ms": 52.8,
+  "resolve_ms": 31516.1,
+  "formats": [
+    "133",
+    "140"
+  ],
+  "media": [
+    {
+      "error": "HTTPError",
+      "status": 403,
+      "wait_ms": 5540.1
+    },
+    {
+      "error": "HTTPError",
+      "status": 403,
+      "wait_ms": 4668.6
+    }
+  ]
+}

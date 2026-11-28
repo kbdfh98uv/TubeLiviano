@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure visible startup with real VLC, generated media and a simulated resolver.
 
-Requires an already validated runtime with the reduced 69-plugin profile. The
+Requires an already validated runtime with the reduced 70-plugin profile. The
 runtime is copied privately; no index or file in the supplied stage is changed.
 Use --surrogate-x64 explicitly for x64/Wine; that does not validate XP/x86.
 An optional baseline directory supplies player.c/player.h from the old version.
@@ -82,8 +82,8 @@ def main():
         playback = module("tl_startup_playback", "tests/playback.py")
         expected = 0x8664 if args.surrogate_x64 else 0x14c
         plugins = sorted((runtime / "vlc/plugins").glob("*/*.dll"))
-        if len(plugins) != 69:
-            raise RuntimeError(f"Expected reduced 69-plugin runtime; found {len(plugins)}")
+        if len(plugins) != 70:
+            raise RuntimeError(f"Expected reduced 70-plugin runtime; found {len(plugins)}")
         dlls = sorted((runtime / "vlc").rglob("*.dll"))
         for file in dlls:
             if verify.architecture(file) != expected:
@@ -106,8 +106,9 @@ def main():
         for name, player_dir, async_mode in cases:
             target = source / ("src" if name == "candidate" else name)
             target.mkdir(exist_ok=True)
-            for filename in ("player.c", "player.h"):
-                shutil.copyfile(player_dir / filename, target / filename)
+            for filename in ("player.c", "player.h", "perf_trace.h"):
+                if (player_dir / filename).exists():
+                    shutil.copyfile(player_dir / filename, target / filename)
             stage = run_dir / (name + "-stage")
             shutil.copytree(runtime / "vlc", stage / "vlc", ignore=shutil.ignore_patterns("plugins.dat"))
             (stage / "media").mkdir()

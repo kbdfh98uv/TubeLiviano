@@ -51,6 +51,9 @@ ARTIFACTS = {
     'quickjs-LICENSE': (
         f'https://raw.githubusercontent.com/quickjs-ng/quickjs/v{QJS}/LICENSE',
         '96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171'),
+    'modern-yt-dlp_win_x86.zip': (
+        f'https://github.com/yt-dlp/yt-dlp/releases/download/{MODERN}/yt-dlp_win_x86.zip',
+        'e2898afd51c029d23c58de60cd8446b110dd3aa121b3e4149bafcee3356c59c0'),
     'modern-yt-dlp_x86.exe': (
         f'https://github.com/yt-dlp/yt-dlp/releases/download/{MODERN}/yt-dlp_x86.exe',
         'c0407c66361f50a99e10949ae882ea2ad7de9086b75d226d8fd88da4f74828fa'),
@@ -244,6 +247,19 @@ def stage_ca_bundle(stage: Path, offline=False):
             'purpose': 'Additional portable Mozilla trust roots; TLS verification stays enabled'}
 
 
+def modern_files(archive):
+    """Keep upstream one-directory layout; frontend expects a stable exe name."""
+    for entry in archive.infolist():
+        if entry.is_dir():
+            continue
+        path = Path(entry.filename)
+        if path == Path('yt-dlp_x86.exe'):
+            path = Path('yt-dlp.exe')
+        elif path.parts[:1] != ('_internal',) or '..' in path.parts or '\\' in entry.filename:
+            raise SystemExit(f'Unexpected modern engine archive entry: {entry.filename}')
+        yield entry, path
+
+
 def fetch(stage: Path, sources: bool, offline=False):
     CACHE.mkdir(exist_ok=True)
     # Online refresh checks the publisher's metadata. Offline reproduction uses
@@ -260,7 +276,7 @@ def fetch(stage: Path, sources: bool, offline=False):
                      VLC_HASH, 'sha512', True, offline=offline)
     qjs_build = build_quickjs(stage, offline=offline)
     for flavor, owner, version, asset in [
-        ('modern', 'yt-dlp/yt-dlp', MODERN, 'yt-dlp_x86.exe'),
+        ('modern', 'yt-dlp/yt-dlp', MODERN, 'yt-dlp_win_x86.zip'),
         ('xp', 'nicolaasjan/yt-dlp', XP, 'yt-dlp_x86_winXP.exe'),
     ]:
         sums_url = f'https://github.com/{owner}/releases/download/{version}/SHA2-256SUMS'
@@ -278,7 +294,14 @@ def fetch(stage: Path, sources: bool, offline=False):
         src = cached(name, url, digest, offline=offline)
         target = stage / 'engines' / flavor / 'yt-dlp.exe'
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, target)
+        if flavor == 'modern':
+            with zipfile.ZipFile(src) as archive:
+                for item, relative in modern_files(archive):
+                    destination = target.parent / relative
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(archive.read(item))
+        else:
+            shutil.copy2(src, target)
     # Preserve the complete native runtime until tests justify a smaller profile.
     vlc_files = {}
     with zipfile.ZipFile(package) as archive:

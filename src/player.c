@@ -1,5 +1,6 @@
 #define _WIN32_WINNT 0x0501
 #include "player.h"
+#include "perf_trace.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -12,7 +13,7 @@ static int pending_command;
 static BOOL busy, shutting_down, failed, startup_failed, preparing;
 static WCHAR portable_base[MAX_PATH], library_path[MAX_PATH], startup_message[512];
 static BOOL test_mode, core_dirty;
-static PlayerOptions configured = {450,128,1,80,FALSE};
+static PlayerOptions configured = {450,128,1,80,FALSE,FALSE};
 static PlayerOptions active;
 static char trust[1024];
 static char next_video[24576], next_audio[16384];
@@ -41,7 +42,7 @@ FN(const char *, libvlc_errmsg, (void));
 
 static BOOL same_core(const PlayerOptions *a, const PlayerOptions *b) {
     return a->cache_ms==b->cache_ms && a->prefetch_kib==b->prefetch_kib &&
-           a->decoder_threads==b->decoder_threads;
+           a->decoder_threads==b->decoder_threads && a->hardware_video==b->hardware_video;
 }
 static void apply_audio(const PlayerOptions *options) {
     if (mp) {
@@ -50,7 +51,7 @@ static void apply_audio(const PlayerOptions *options) {
     }
 }
 void player_configure(const PlayerOptions *options) {
-    PlayerOptions value={450,128,1,80,FALSE};
+    PlayerOptions value={450,128,1,80,FALSE,FALSE};
     if (options) {
         value=*options;
         if (value.cache_ms<250) value.cache_ms=250;
@@ -84,19 +85,21 @@ static BOOL create_core(const PlayerOptions *options) {
     char cache[40], prefetch[40], threads[40];
     const char *args[] = {"--ignore-config", "--no-media-library", "--no-video-title-show",
         "--no-osd", "--no-sub-autodetect-file", threads,
-        "--avcodec-hw=none", cache, "--file-caching=150",
-        "--vout=wingdi", "--stats", prefetch,
+        options->hardware_video ? "--avcodec-hw=dxva2,none" : "--avcodec-hw=none", cache, "--file-caching=150",
+        options->hardware_video ? "--vout=direct3d9,wingdi" : "--vout=wingdi", "--stats", prefetch,
         "--prefetch-read-size=16384", "--prefetch-seek-threshold=32768", trust, "--aout=dummy", NULL};
     int argc=(int)(sizeof(args)/sizeof(args[0]))-1-(test_mode ? 0 : 1);
-    snprintf(cache,sizeof(cache),"--network-caching=%d",options->cache_ms);
-    snprintf(prefetch,sizeof(prefetch),"--prefetch-buffer-size=%d",options->prefetch_kib);
-    snprintf(threads,sizeof(threads),"--avcodec-threads=%d",options->decoder_threads);
+    _snprintf(cache,sizeof(cache),"--network-caching=%d",options->cache_ms);
+    _snprintf(prefetch,sizeof(prefetch),"--prefetch-buffer-size=%d",options->prefetch_kib);
+    _snprintf(threads,sizeof(threads),"--avcodec-threads=%d",options->decoder_threads);
     /* Test mode uses a dummy audio sink on headless Wine. */
     /* The first real play writes a native, relative-path plugin index. Future
      * opens use VLC's normal cache validation/scanning, including safe fallback
      * for stale caches. Failed writes in read-only portable folders are nonfatal. */
     if(cache_reset_allowed()) args[argc++]="--reset-plugins-cache";
+    perf_mark("vlc_core_begin");
     vlc=libvlc_new(argc,args);
+    perf_mark("vlc_core_end");
     if (!vlc) return FALSE;
     mp=libvlc_media_player_new(vlc);
     if (!mp) { libvlc_release(vlc); vlc=NULL; return FALSE; }
@@ -234,7 +237,11 @@ static BOOL ensure_core(const PlayerOptions *options) {
     WCHAR detail[512];
     BOOL ok=TRUE;
     EnterCriticalSection(&gate); preparing=TRUE; LeaveCriticalSection(&gate);
-    if(!dll) ok=load_backend(detail,sizeof(detail)/sizeof(detail[0]));
+    if(!dll) {
+        perf_mark("vlc_dll_begin");
+        ok=load_backend(detail,sizeof(detail)/sizeof(detail[0]));
+        perf_mark("vlc_dll_end");
+    }
     if(ok && (!vlc || !mp)) {
         ok=create_core(options);
         if(!ok) error(detail,sizeof(detail)/sizeof(detail[0]),L"VLC no pudo inicializar el reproductor.");
@@ -248,7 +255,8 @@ static BOOL ensure_core(const PlayerOptions *options) {
 }
 
 static void stop_sync(void) {
-    if (mp) libvlc_media_player_stop(mp);
+    /* No input was assigned after a fresh prepare or an earlier STOP. */
+    if (mp && media) libvlc_media_player_stop(mp);
     EnterCriticalSection(&gate);
     if (media) { libvlc_media_release(media); media = NULL; }
     LeaveCriticalSection(&gate);
@@ -270,26 +278,29 @@ static BOOL open_sync(const char *video, const char *audio, BOOL local) {
     }
     /* Cancel/Close/newer Open may arrive during slow plugin initialization. */
     if(command_superseded()) return TRUE;
+    perf_mark("stream_open_begin");
     newmedia = local ? libvlc_media_new_path(vlc, video) : libvlc_media_new_location(vlc, video);
     if (!newmedia) return FALSE;
     EnterCriticalSection(&gate);
     media = newmedia;
     LeaveCriticalSection(&gate);
-    snprintf(opt,sizeof(opt),":network-caching=%d",options.cache_ms);
+    _snprintf(opt,sizeof(opt),":network-caching=%d",options.cache_ms);
     libvlc_media_add_option(media,opt);
     /* set_hwnd resets VLC 3's inherited vout/hw options; set per-media afterwards. */
-    libvlc_media_add_option(media, ":vout=wingdi");
-    libvlc_media_add_option(media, ":avcodec-hw=none");
-    snprintf(opt,sizeof(opt),":avcodec-threads=%d",options.decoder_threads);
+    libvlc_media_add_option(media, options.hardware_video ? ":vout=direct3d9,wingdi" : ":vout=wingdi");
+    libvlc_media_add_option(media, options.hardware_video ? ":avcodec-hw=dxva2,none" : ":avcodec-hw=none");
+    _snprintf(opt,sizeof(opt),":avcodec-threads=%d",options.decoder_threads);
     libvlc_media_add_option(media,opt);
     if (audio && *audio) {
-        snprintf(opt, sizeof(opt), ":input-slave=%s", audio);
+        /* player_open bounds the URL to 16383 bytes; opt includes room for the prefix. */
+        _snprintf(opt, sizeof(opt), ":input-slave=%s", audio);
         libvlc_media_add_option(media, opt);
     }
     libvlc_media_player_set_media(mp, media);
     if(command_superseded()) return TRUE;
     apply_audio(&options);
     if (libvlc_media_player_play(mp) < 0) return FALSE;
+    perf_mark("stream_play_queued");
     return TRUE;
 }
 static DWORD WINAPI control_player(void *unused) {
@@ -302,7 +313,10 @@ static DWORD WINAPI control_player(void *unused) {
         EnterCriticalSection(&gate);
         command=pending_command; pending_command=0; busy=TRUE;
         preparing=command==CMD_PREPARE || (command==CMD_OPEN && (!mp || core_dirty));
-        memcpy(video,next_video,sizeof(video)); memcpy(audio,next_audio,sizeof(audio)); local=next_local;
+        if (command == CMD_OPEN) {
+            strcpy(video, next_video); strcpy(audio, next_audio);
+        }
+        local=next_local;
         LeaveCriticalSection(&gate);
         open_failed=FALSE;
         if (command==CMD_OPEN) open_failed=!open_sync(video,audio,local);

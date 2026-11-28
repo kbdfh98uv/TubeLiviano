@@ -5,6 +5,7 @@
 #define _UNICODE
 #endif
 #include "engine_worker.h"
+#include "perf_trace.h"
 #include "engine_process.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +25,7 @@
 typedef struct {
     Engine engine;
     HANDLE cancel, done;
-    DWORD timeout;
+    DWORD timeout, retain_ms;
     BOOL resolve;
     char *json, *output;
     EngineFailure failure;
@@ -36,7 +37,7 @@ typedef struct {
     HANDLE job, input, output, errors;
     WCHAR exe[MAX_PATH], base[MAX_PATH];
     char *buffer, errors_text[ERR_CAP + 1];
-    DWORD used, errors_used;
+    DWORD used, capacity, errors_used;
     BOOL ready;
 } Session;
 typedef struct { HANDLE pipe; char *data; DWORD length; } WriteJob;
@@ -91,7 +92,16 @@ static BOOL drain(Session *s) {
         if(s->used>=OUT_CAP) return FALSE;
         want=available<budget ? available : budget;
         if(want>OUT_CAP-s->used) want=OUT_CAP-s->used;
+        if (s->used + want > s->capacity) {
+            DWORD size = s->capacity * 2;
+            if (size < s->used + want) size = s->used + want;
+            if (size > OUT_CAP) size = OUT_CAP;
+            char *larger = HeapReAlloc(GetProcessHeap(), 0, s->buffer, size + 1);
+            if (!larger) return FALSE;
+            s->buffer = larger; s->capacity = size;
+        }
         if(!ReadFile(s->output,s->buffer+s->used,want,&got,NULL) || !got) break;
+        if (memchr(s->buffer + s->used, 0, got)) return FALSE;
         s->used+=got; s->buffer[s->used]=0; budget-=got;
     }
     budget=65536;
@@ -107,7 +117,7 @@ static BOOL drain(Session *s) {
         }
         budget-=got;
     }
-    return !memchr(s->buffer,0,s->used);
+    return TRUE;
 }
 static BOOL start_session(Session *s, Request *r) {
     SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
@@ -124,7 +134,8 @@ static BOOL start_session(Session *s, Request *r) {
     ZeroMemory(s,sizeof(*s));
     fail(r,ENGINE_FAILURE_IO,L"No se pudo iniciar el canal del motor.");
     command=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,CMD_CAP*sizeof(WCHAR));
-    s->buffer=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,OUT_CAP+1);
+    s->capacity = 8192;
+    s->buffer=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,s->capacity+1);
     env=engine_child_environment();
     if(!command || !s->buffer || !env) goto done;
     if(_snwprintf(plugins,MAX_PATH,L"%ls\\plugins",r->engine.base)<0 ||
@@ -149,6 +160,7 @@ static BOOL start_session(Session *s, Request *r) {
     ZeroMemory(&startup,sizeof(startup)); startup.cb=sizeof(startup);
     startup.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW; startup.wShowWindow=SW_HIDE;
     startup.hStdInput=child_input; startup.hStdOutput=child_output; startup.hStdError=child_errors;
+    perf_mark("yt_dlp_create");
     if(!CreateProcessW(r->engine.exe,command,NULL,NULL,TRUE,
         CREATE_NO_WINDOW|CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT,env,r->engine.base,&startup,&s->process)) {
         if(GetLastError()==ERROR_BAD_EXE_FORMAT)
@@ -198,7 +210,7 @@ static int frame(Session *s, Request *r, BOOL hello) {
     if(hello) {
         if(header!=11 || memcmp(s->buffer,"TLW1 READY\n",11)) return -1;
         memmove(s->buffer,s->buffer+header,s->used-header); s->used-=(DWORD)header;
-        s->buffer[s->used]=0; s->ready=TRUE; return 1;
+        s->buffer[s->used]=0; s->ready=TRUE; perf_mark("yt_dlp_ready"); return 1;
     }
     error_reply=header>11 && !memcmp(s->buffer,"TLW1 ERROR ",11);
     prefix=error_reply ? 11 : 8;
@@ -315,7 +327,7 @@ static void cleanup_after_reply(Session *s) {
 }
 static DWORD WINAPI actor_main(void *unused) {
     Session s; Request *r=NULL;
-    DWORD idle=0;
+    DWORD idle=0, retain_ms=0;
     (void)unused; ZeroMemory(&s,sizeof(s));
     for(;;) {
         r=take();
@@ -325,15 +337,18 @@ static DWORD WINAPI actor_main(void *unused) {
             if(deadline(r,start)) { finish(r); r=NULL; break; }
             if(s.process.hProcess && (_wcsicmp(s.exe,r->engine.exe) || _wcsicmp(s.base,r->engine.base)))
                 release_session(&s,TRUE);
-            if(s.process.hProcess && (GetTickCount()-idle>=REUSE_MS || WaitForSingleObject(s.process.hProcess,0)==WAIT_OBJECT_0))
+            if(s.process.hProcess && (GetTickCount()-idle>=retain_ms || WaitForSingleObject(s.process.hProcess,0)==WAIT_OBJECT_0))
                 release_session(&s,TRUE);
             if(s.process.hProcess || start_session(&s,r)) {
                 if(s.ready || receive(&s,r,start,TRUE)) {
                     s.errors_used=0; s.errors_text[0]=0;
+                    perf_mark(r->resolve ? "resolve_send" : "search_send");
                     if(send_request(&s,r,start)) success=receive(&s,r,start,FALSE);
+                    if (success) perf_mark(r->resolve ? "stream_urls_ready" : "search_reply");
                 }
             }
-            keep=success && !r->resolve && !cancelled(r);
+            retain_ms = r->retain_ms;
+            keep=success && retain_ms && !cancelled(r);
             if(!success && r->failure!=ENGINE_FAILURE_EXTRACT) kill_session(&s);
             idle=GetTickCount();
             finish(r); r=NULL;
@@ -351,7 +366,7 @@ static DWORD WINAPI actor_main(void *unused) {
         if(s.process.hProcess) {
             HANDLE events[3]={stop_event,work_event,s.process.hProcess};
             DWORD elapsed=GetTickCount()-idle;
-            DWORD wait=elapsed>=REUSE_MS ? WAIT_TIMEOUT : WaitForMultipleObjects(3,events,FALSE,REUSE_MS-elapsed);
+            DWORD wait=elapsed>=retain_ms ? WAIT_TIMEOUT : WaitForMultipleObjects(3,events,FALSE,retain_ms-elapsed);
             if(wait==WAIT_OBJECT_0+1) continue;
             lock();
             if(pending && wait!=WAIT_OBJECT_0) { unlock(); continue; }
@@ -384,19 +399,22 @@ BOOL engine_worker_closed(void) {
     BOOL closed;
     lock(); if(!claimed) reap_locked(); closed=actor==NULL; unlock(); return closed;
 }
-static char *request_json(const WCHAR *source, BOOL resolve, int value, BOOL fallback) {
+static char *request_json(const WCHAR *source, BOOL resolve, int value, BOOL fallback, DWORD retain, BOOL sigcache) {
     int n=WideCharToMultiByte(CP_UTF8,0,source,-1,NULL,0,NULL,NULL);
     char *utf8,*json,*p; size_t i;
     if(n<=0 || n>REQUEST_CAP/2) return NULL;
     utf8=HeapAlloc(GetProcessHeap(),0,(size_t)n);
-    json=HeapAlloc(GetProcessHeap(),0,REQUEST_CAP);
+    size_t capacity = (size_t)n * 6 + 160;
+    if (capacity > REQUEST_CAP) capacity = REQUEST_CAP;
+    json=HeapAlloc(GetProcessHeap(),0,capacity);
     if(!utf8 || !json) { if(utf8) HeapFree(GetProcessHeap(),0,utf8); if(json) HeapFree(GetProcessHeap(),0,json); return NULL; }
     WideCharToMultiByte(CP_UTF8,0,source,-1,utf8,n,NULL,NULL);
-    p=json+sprintf(json,"{\"op\":\"%s\",\"%s\":%d,\"fallback\":%s,\"input\":\"",
+    p=json+sprintf(json,"{\"retain\":%lu,\"sigcache\":%s,\"op\":\"%s\",\"%s\":%d,\"fallback\":%s,\"input\":\"",
+        (unsigned long)((retain+999)/1000), sigcache ? "true" : "false",
         resolve ? "resolve" : "search",resolve ? "height" : "limit",value,fallback ? "true" : "false");
     for(i=0;i<(size_t)n-1;++i) {
         unsigned char c=(unsigned char)utf8[i];
-        if((size_t)(p-json)>REQUEST_CAP-10) { HeapFree(GetProcessHeap(),0,utf8); HeapFree(GetProcessHeap(),0,json); return NULL; }
+        if((size_t)(p-json)>capacity-10) { HeapFree(GetProcessHeap(),0,utf8); HeapFree(GetProcessHeap(),0,json); return NULL; }
         if(c=='"' || c=='\\') { *p++='\\'; *p++=(char)c; }
         else if(c<32) p+=sprintf(p,"\\u%04x",c);
         else *p++=(char)c;
@@ -432,7 +450,12 @@ static EngineWorkerResult request(Engine *engine, const WCHAR *source, BOOL reso
     r->timeout=ENGINE_TEST_TIMEOUT_MS;
 #endif
     r->failure=ENGINE_FAILURE_IO;
-    r->json=request_json(source,resolve,value,fallback);
+    MEMORYSTATUSEX memory;
+    memory.dwLength = sizeof(memory);
+    r->retain_ms = engine->idle_ms < 0 ? 0 : engine->idle_ms > 0 ? (DWORD)engine->idle_ms : REUSE_MS;
+    if ((resolve && !engine->keep_after_play) || !GlobalMemoryStatusEx(&memory) ||
+        memory.ullAvailPhys < (resolve ? 256ULL : 128ULL) * 1024 * 1024) r->retain_ms = 0;
+    r->json=request_json(source,resolve,value,fallback,r->retain_ms,engine->signature_cache);
     r->done=CreateEventW(NULL,TRUE,FALSE,NULL);
     if(!r->json || !r->done) goto allocation;
     for(;;) {

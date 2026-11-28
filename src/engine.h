@@ -29,6 +29,8 @@ typedef struct {
     DWORD os_major, os_minor, os_build;
     EngineFailure failure;
     /* Per-request settings; zero preserves the portable factory defaults. */
+    int idle_ms; /* 0 = factory, -1 = release immediately */
+    BOOL keep_after_play, signature_cache;
     int search_limit;       /* 6 or 12 results (default 12). */
     int search_timeout_ms;  /* 30000, 60000 or 120000 (default 120000). */
     int resolve_timeout_ms; /* 30000, 60000 or 90000 (default 90000). */
@@ -60,5 +62,10 @@ BOOL engine_search(Engine *engine, const WCHAR *query, HANDLE cancel,
 BOOL engine_resolve(Engine *engine, const WCHAR *url, int height, BOOL fallback,
                     HANDLE cancel, EngineStreams *streams,
                     WCHAR *error, size_t cap);
+
+BOOL engine_parse_results(const char *output, int limit, EngineResult *results, int *count,
+                          WCHAR *error, size_t cap);
+BOOL bridge_search(const WCHAR *url, HANDLE cancel, DWORD timeout, int limit,
+                   EngineResult *results, int *count, WCHAR *error, size_t cap);
 
 #endif

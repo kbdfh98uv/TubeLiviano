@@ -7,13 +7,14 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include "engine.h"
+#include "perf_trace.h"
 #include "engine_worker.h"
 #include "player.h"
 #include "ui.h"
 #include "settings.h"
 #include "stream_cache.h"
 
-#define VERSION L"0.5.4"
+#define VERSION L"0.5.5"
 #define DONE (WM_APP+1)
 #define FS_ESCAPE 0x5450
 #define FS_F11 0x5451
@@ -24,7 +25,9 @@ typedef struct {
     int action, height;
     BOOL fallback, ok;
     WCHAR input[2048], error[768];
+    WCHAR *bridge_request;
     EngineResult results[ENGINE_MAX_RESULTS];
+    LONG complete;
     int count;
     EngineStreams streams;
 } Work;
@@ -57,7 +60,10 @@ static DWORD started, test_started, test_ms = 5500;
 static Work *task;
 static WCHAR test_media[4096], test_report[MAX_PATH];
 static PlayerStats final_stats, first_stats;
-static BOOL first_frame;
+static BOOL first_frame, tracing, prewarmed, releasing_warm;
+static unsigned observed;
+static DWORD last_progress;
+static int progress_bytes;
 static int exit_code;
 
 static void layout(int w, int h);
@@ -84,12 +90,17 @@ static void fail(const WCHAR *s) {
 }
 static DWORD WINAPI run_work(void *data) {
     Work *w = (Work *)data;
-    if (w->action == DO_SEARCH)
+    if (w->bridge_request)
+        w->ok = bridge_search(w->bridge_request, cancel_event, w->engine.search_timeout_ms,
+                              w->engine.search_limit, w->results, &w->count, w->error, COUNT(w->error));
+    else if (w->action == DO_SEARCH)
         w->ok = engine_search(&w->engine, w->input, cancel_event, w->results,
                              &w->count, w->error, COUNT(w->error));
     else w->ok = engine_resolve(&w->engine, w->input, w->height, w->fallback,
                                cancel_event, &w->streams, w->error, COUNT(w->error));
     /* The UI owns w and frees it only after the thread has actually ended. */
+    free(w->bridge_request);
+    InterlockedExchange(&w->complete, 1);
     PostMessageW(wnd, DONE, 0, 0);
     return 0;
 }
@@ -103,7 +114,7 @@ static BOOL open_stream(const char *url, const char *audio, BOOL local) {
         fail(err); return FALSE;
     }
     prepare_call_ms=(int)(GetTickCount()-before);
-    started = GetTickCount(); playing = TRUE; last_state = -1;
+    started = last_progress = GetTickCount(); progress_bytes = 0; observed = 0; playing = TRUE; last_state = -1;
     EnableWindow(cancelbtn, TRUE); EnableWindow(pausebtn, FALSE);
     enable_retry(FALSE);
     { WCHAR message[128];
@@ -120,7 +131,7 @@ static BOOL youtube(const WCHAR *s) {
            wcsncmp(s, L"http://youtube.com/", 19) == 0 ||
            wcsncmp(s, L"http://youtu.be/", 16) == 0;
 }
-static BOOL bridge_url(char *out, size_t cap) {
+static BOOL bridge_url(char *out, size_t cap, BOOL searching) {
     WCHAR host[256]; char host8[768], source[6144], encoded[18432];
     WCHAR *token;
     char token8[256] = "";
@@ -143,7 +154,7 @@ static BOOL bridge_url(char *out, size_t cap) {
         fail(L"Puente: escribí http://IP-DE-LA-PC:8787 (sin barra final). Consultá bridge/README.md.");
         return FALSE;
     }
-    if (!utf8(host, host8, sizeof(host8)) || !utf8(lasturl, source, sizeof(source))) return FALSE;
+    if (!utf8(host, host8, sizeof(host8)) || !utf8(searching ? lastquery : lasturl, source, sizeof(source))) return FALSE;
     for (i = 0; source[i]; ++i) {
         unsigned char c = (unsigned char)source[i];
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -151,12 +162,23 @@ static BOOL bridge_url(char *out, size_t cap) {
         else { sprintf(encoded + n, "%%%02X", c); n += 3; }
     }
     encoded[n] = 0;
-    return snprintf(out, cap, "%s/play?height=%d&url=%s%s%s", host8, height(), encoded,
-                    token8[0] ? "&token=" : "", token8) < (int)cap;
+    int written = searching
+        ? _snprintf(out, cap, "%s/search?limit=%d&q=%s%s%s", host8, prefs.results_limit, encoded,
+                    token8[0] ? "&token=" : "", token8)
+        : _snprintf(out, cap, "%s/play?height=%d&url=%s%s%s", host8, height(), encoded,
+                    token8[0] ? "&token=" : "", token8);
+    return written >= 0 && (size_t)written < cap;
+}
+static void cancel_player(void) {
+    if (prewarmed) {
+        player_close(); releasing_warm=TRUE; prewarmed=FALSE;
+    } else player_stop();
 }
 static void launch(int action, BOOL fallback, BOOL fresh);
 static void request_mode(int action, BOOL fresh) {
     if (closing) return;
+    perf_mark(action == DO_SEARCH ? "search_click" : "play_click");
+    if (releasing_warm) { pending=action; pending_fresh=fresh; return; }
     style.page=UI_RESULTS; relayout();
     enable_retry(FALSE);
     if (worker) {
@@ -168,11 +190,13 @@ static void request_mode(int action, BOOL fresh) {
 static void request(int action) { request_mode(action,FALSE); }
 static void launch(int action, BOOL fallback, BOOL fresh) {
     char url[24576];
+    BOOL via_bridge = SendMessageW(mode, CB_GETCURSEL, 0, 0) == 1;
     pending = NONE; pending_fresh=FALSE;
     candidate_pending=playback_cached=cached_ready=FALSE;
     /* A completed bootstrap failure has no media to stop. Keep it idle so
      * prepare can retry a repaired DLL while extraction is still running. */
-    if(!player_startup_error(NULL,0)) player_stop();
+    if(!prewarmed && !player_startup_error(NULL,0)) player_stop();
+    if(action != DO_SEARCH) prewarmed=FALSE;
     playing = FALSE; relayout();
     EnableWindow(pausebtn,FALSE);
     if (!fallback) probed = FALSE;
@@ -190,12 +214,15 @@ static void launch(int action, BOOL fallback, BOOL fresh) {
         utf8(path, url, sizeof(url));
         open_stream(url, NULL, TRUE); return;
     }
-    if (action == DO_PLAY && SendMessageW(mode, CB_GETCURSEL, 0, 0) == 1) {
+    if (action == DO_PLAY && via_bridge) {
         engine_worker_stop();
-        if (bridge_url(url, sizeof(url))) open_stream(url, NULL, FALSE);
+        if (bridge_url(url, sizeof(url), FALSE)) open_stream(url, NULL, FALSE);
         return;
     }
-    if (!engine_ok) { fail(engine_error); return; }
+    if (via_bridge) {
+        engine_worker_stop();
+        if (!bridge_url(url, sizeof(url), TRUE)) return;
+    } else if (!engine_ok) { fail(engine_error); return; }
     if(action==DO_PLAY) {
         EngineStreams recent;
         /* An explicit play warms VLC while the extractor works. Search alone
@@ -209,14 +236,27 @@ static void launch(int action, BOOL fallback, BOOL fresh) {
             return;
         }
     }
+    if (action == DO_SEARCH && prefs.prewarm_player) {
+        MEMORYSTATUSEX m;
+        m.dwLength = sizeof(m);
+        if (GlobalMemoryStatusEx(&m) && m.ullAvailPhys >= 256ULL*1024*1024)
+            prewarmed = player_prepare(base,video,testmode,err,COUNT(err));
+    }
     task = (Work *)calloc(1, sizeof(*task));
     if (!task) { fail(L"No hay memoria para iniciar el motor."); return; }
+    if (via_bridge) {
+        size_t n = strlen(url) + 1;
+        task->bridge_request = malloc(n * sizeof(WCHAR));
+        if (!task->bridge_request || !MultiByteToWideChar(CP_UTF8, 0, url, -1, task->bridge_request, (int)n)) {
+            free(task->bridge_request); free(task); task = NULL; fail(L"No se pudo preparar la consulta."); return;
+        }
+    }
     task->engine = engine;
     task->action = action; task->height = height(); task->fallback = fallback;
     lstrcpynW(task->input, action == DO_SEARCH ? lastquery : lasturl, COUNT(task->input));
     ResetEvent(cancel_event);
     worker = CreateThread(NULL, 0, run_work, task, 0, NULL);
-    if (!worker) { free(task); task = NULL; fail(L"Windows no pudo iniciar el hilo del motor."); return; }
+    if (!worker) { free(task->bridge_request); free(task); task = NULL; fail(L"Windows no pudo iniciar el hilo del motor."); return; }
     EnableWindow(cancelbtn, TRUE);
     text(action == DO_SEARCH ? L"Buscando… Cancelar libera el motor y sus subprocesos." :
          fallback ? L"Primer intento falló. Verificando formatos compatibles una sola vez…" :
@@ -226,7 +266,7 @@ static void finish_work(void) {
     int next;
     BOOL next_fresh;
     Work *w;
-    if (!worker || WaitForSingleObject(worker, 0) != WAIT_OBJECT_0) return;
+    if (!worker || !InterlockedCompareExchange(&task->complete, 0, 0)) return;
     CloseHandle(worker); worker = NULL;
     w = task; task = NULL;
     next = pending; next_fresh=pending_fresh; pending = NONE; pending_fresh=FALSE;
@@ -252,7 +292,7 @@ static void finish_work(void) {
         for (i = 0; i < result_count; ++i) SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)results[i].title);
         if (result_count) SendMessageW(list, LB_SETCURSEL, 0, 0);
         text(result_count ? L"Elegí un resultado y pulsá Reproducir (o hacé doble clic)." : L"Sin resultados. Probá otro título.");
-        enable_retry(TRUE); EnableWindow(cancelbtn, !engine_worker_closed());
+        enable_retry(TRUE); EnableWindow(cancelbtn, prewarmed || !engine_worker_closed());
     } else if(open_stream(w->streams.video,w->streams.audio,FALSE) && !w->fallback) {
         /* Cache only after actual picture/audio proof. Never keep a failed or
          * merely extracted stream, and never renew a cache hit's expiry. */
@@ -349,8 +389,11 @@ static void set_fullscreen(BOOL enabled) {
     }
 }
 static void apply_options(void) {
-    PlayerOptions options={prefs.cache_ms,prefs.prefetch_kib,prefs.decoder_threads,prefs.volume,prefs.muted};
+    PlayerOptions options={prefs.cache_ms,prefs.prefetch_kib,prefs.decoder_threads,prefs.volume,prefs.muted,prefs.hardware_video && engine.os_major>=10};
     player_configure(&options);
+    engine.idle_ms = prefs.worker_idle_s ? prefs.worker_idle_s * 1000 : -1;
+    engine.keep_after_play = prefs.keep_after_play;
+    engine.signature_cache = prefs.signature_cache;
     engine.search_limit=prefs.results_limit;
     engine.search_timeout_ms=prefs.search_timeout_s*1000;
     engine.resolve_timeout_ms=prefs.resolve_timeout_s*1000;
@@ -423,13 +466,13 @@ static BOOL report_test(BOOL done) {
              "\"selected_engine\":\"%s\",\"complete\":%s,\"passed\":%s,\"state\":%d,\"elapsed_ms\":%lu,"
              "\"decoded_video\":%d,\"decoded_audio\":%d,\"displayed_pictures\":%d,"
              "\"played_audio_buffers\":%d,\"read_bytes\":%d,\"first_frame_read_bytes\":%d,"
-             "\"first_frame_stats_ms\":%d,\"first_audio_stats_ms\":%d,\"prepare_call_ms\":%d}\n",
+             "\"lost_pictures\":%d,\"lost_audio_buffers\":%d,\"first_frame_stats_ms\":%d,\"first_audio_stats_ms\":%d,\"prepare_call_ms\":%d}\n",
              VERSION,(unsigned)(sizeof(void *)*8),(unsigned long)engine.os_major,(unsigned long)engine.os_minor,
              engine_ok ? (engine.xp ? "xp" : "modern") : "unavailable",
              done ? "true":"false", exit_code ? "false":"true", player_state(),
              (unsigned long)(GetTickCount()-test_started), final_stats.decoded_video,
              final_stats.decoded_audio, final_stats.displayed_pictures, final_stats.played_abuffers,
-             final_stats.read_bytes, first_stats.read_bytes,first_frame_ms,first_audio_ms,prepare_call_ms);
+             final_stats.read_bytes, first_stats.read_bytes,final_stats.lost_pictures,final_stats.lost_abuffers,first_frame_ms,first_audio_ms,prepare_call_ms);
     ok=written>0;
     if (fclose(f)!=0) ok=FALSE;
     return ok;
@@ -438,19 +481,40 @@ static void tick(void) {
     int s;
     if(!(GetAsyncKeyState(VK_F11)&0x8000)) fullscreen_key_held=FALSE;
     finish_work();
+    if (releasing_warm && player_closed()) {
+        releasing_warm=FALSE;
+        if (!closing && pending) request_mode(pending,pending_fresh);
+    }
     if (closing) { if (!worker && player_closed() && engine_worker_closed()) DestroyWindow(wnd); return; }
     if (!playing) {
-        if(!worker) EnableWindow(cancelbtn,!engine_worker_closed());
+        if(!worker) EnableWindow(cancelbtn,prewarmed || !engine_worker_closed());
         if (testmode) { exit_code = 2; if(!report_test(TRUE))exit_code=3; PostMessageW(wnd, WM_CLOSE, 0, 0); }
         return;
     }
     s = player_state();
-    if(player_preparing()) started=GetTickCount();
-    if((candidate_pending || (playback_cached && !cached_ready)) && s!=7) {
-        PlayerStats proof;
-        if(player_stats(&proof) && proof.displayed_pictures>0) {
+    if(player_preparing()) started=last_progress=GetTickCount();
+    PlayerStats progress = {0};
+    BOOL tracking = s<=2 || (playback_cached && !cached_ready) || (tracing && observed!=15);
+    BOOL proof_needed = (candidate_pending || (playback_cached && !cached_ready)) && s!=7;
+    /* One coherent snapshot per tick, including tests and cache proof. */
+    BOOL have_stats = (tracking || proof_needed || testmode) && player_stats(&progress);
+    if (tracking && have_stats) {
+        if (progress.read_bytes != progress_bytes) {
+            last_progress = GetTickCount(); progress_bytes = progress.read_bytes;
+        }
+        if (tracing) {
+#define OBSERVE(bit, condition, name) if (!(observed & bit) && (condition)) { observed |= bit; perf_mark(name); }
+            OBSERVE(1, progress.read_bytes > 0, "stream_bytes_observed")
+            OBSERVE(2, progress.decoded_video > 0, "decoded_video_observed")
+            OBSERVE(4, progress.displayed_pictures > 0, "displayed_picture_observed")
+            OBSERVE(8, progress.played_abuffers > 0, "played_audio_buffer_observed")
+#undef OBSERVE
+        }
+    }
+    if(proof_needed) {
+        if(have_stats && progress.displayed_pictures>0) {
             /* Visible cached video is progress even if its audio slave is late. */
-            if(candidate_pending && proof.played_abuffers>0) {
+            if(candidate_pending && progress.played_abuffers>0) {
                 stream_cache_put(&stream_cache,candidate_url,candidate_height,candidate_resolved,&candidate_streams);
                 candidate_pending=FALSE;
             }
@@ -458,7 +522,7 @@ static void tick(void) {
         }
     }
     if (testmode) {
-        player_stats(&final_stats);
+        final_stats = progress;
         if (!first_frame && final_stats.displayed_pictures > 0) {
             first_stats = final_stats; first_frame = TRUE;
             first_frame_ms=(int)(GetTickCount()-test_started);
@@ -471,8 +535,8 @@ static void tick(void) {
             PostMessageW(wnd, WM_CLOSE, 0, 0); return;
         }
     }
-    if (s == 7 || (playback_cached && !cached_ready && GetTickCount()-started>6000) ||
-        ((s == 1 || s == 2 || s == 0) && GetTickCount()-started > 25000)) {
+    if (s == 7 || (playback_cached && !cached_ready && (GetTickCount()-last_progress>6000 || GetTickCount()-started>25000)) ||
+        ((s == 1 || s == 2 || s == 0) && (GetTickCount()-last_progress > 25000 || GetTickCount()-started > 60000))) {
         BOOL startup_problem=player_startup_error(err,COUNT(err));
         player_stop(); candidate_pending=FALSE;
         if(startup_problem) { fail(err); return; }
@@ -487,6 +551,8 @@ static void tick(void) {
     }
     if (s != last_state) {
         last_state = s;
+        if (tracing && s==2) perf_mark("buffering_observed");
+        if (tracing && s==3) perf_mark("playing_observed");
         if (s == 3) { EnableWindow(pausebtn,TRUE); text(L"Reproduciendo • H.264 • Cancelar detiene el motor y la reproducción."); }
         else if (s == 4) { EnableWindow(pausebtn,TRUE); text(L"En pausa. Pulsá Pausa para continuar."); }
         else if (s == 6) { playing = FALSE; relayout(); text(L"Reproducción terminada."); enable_retry(TRUE); EnableWindow(cancelbtn,FALSE); EnableWindow(pausebtn,FALSE); }
@@ -543,7 +609,7 @@ static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                    (unsigned long)engine.os_major,(unsigned long)engine.os_minor,
                    engine_ok ? (engine.xp ? L"XP" : L"oficial Win10/11") : L"no disponible");
         SetWindowTextW(labels,caption);
-        if (!engine_ok) text(engine_error);
+        if (!engine_ok && prefs.mode == 0) text(engine_error);
         SetTimer(h,1,100,NULL);
         return 0;
     }
@@ -591,7 +657,7 @@ static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case RESULTS: if (HIWORD(wp)==LBN_DBLCLK) play_selection(); break;
         case PAUSE: player_pause(); break;
         case CANCEL:
-            pending=NONE; candidate_pending=playback_cached=cached_ready=FALSE; SetEvent(cancel_event); engine_worker_stop(); player_stop(); playing=FALSE; relayout();
+            pending=NONE; candidate_pending=playback_cached=cached_ready=FALSE; SetEvent(cancel_event); engine_worker_stop(); cancel_player(); playing=FALSE; relayout();
             EnableWindow(pausebtn,FALSE);
             text(L"Cancelando…"); enable_retry(TRUE);
             if (!worker) { text(L"Cancelado. Enlace conservado para reintentar."); EnableWindow(cancelbtn,FALSE); }
@@ -612,7 +678,7 @@ static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case SETTINGS: configure(); break;
         case FULLSCREEN: set_fullscreen(!style.fullscreen); break;
         case HOME:
-            pending=NONE; candidate_pending=playback_cached=cached_ready=FALSE; SetEvent(cancel_event); engine_worker_stop(); player_stop(); playing=FALSE;
+            pending=NONE; candidate_pending=playback_cached=cached_ready=FALSE; SetEvent(cancel_event); engine_worker_stop(); cancel_player(); playing=FALSE;
             EnableWindow(pausebtn,FALSE); EnableWindow(cancelbtn,worker!=NULL);
             style.page=UI_HOME; relayout(); SetFocus(query);
             text(L"Escribí un título o pegá un enlace. Tus resultados siguen en Resultados."); break;
@@ -645,6 +711,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command,int show)
     (void)previous; (void)command;
     /* Child loader errors must return a status to the GUI, never a modal system
      * dialog that leaves extraction stuck until the user clicks through it. */
+    perf_mark("winmain");
     SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX|SEM_NOOPENFILEERRORBOX);
     {
         DWORD length=GetModuleFileNameW(NULL,base,COUNT(base));
@@ -679,6 +746,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command,int show)
          CW_USEDEFAULT,CW_USEDEFAULT,width,window_height,NULL,NULL,instance,NULL);
     if (!wnd) return 1;
     ShowWindow(wnd,show); UpdateWindow(wnd);
+    tracing=perf_enabled(); perf_mark("window_shown");
     if (testmode) {
         char path[16384];
         test_started=GetTickCount();
