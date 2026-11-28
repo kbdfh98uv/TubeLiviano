@@ -22,16 +22,24 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW32
-          install: make mingw-w64-i686-gcc
+          install: make mingw-w64-i686-gcc mingw-w64-i686-binutils
       - name: Build current source and controller regression
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          make TOOLCHAIN=gcc
-          mkdir -p build/controller-test/vlc
-          i686-w64-mingw32-gcc -std=c99 -DUNICODE -D_UNICODE -shared tests/fake_vlc.c -o build/controller-test/vlc/libvlc.dll
-          i686-w64-mingw32-gcc -std=c99 -DUNICODE -D_UNICODE -Wall -Wextra -Werror tests/player_options_test.c src/player.c -luser32 -lgdi32 -o build/controller-test/player_options_test.exe
-          build/controller-test/player_options_test.exe
+          # MSYS2 MINGW32 installs native tools in /mingw32/bin, not
+          # necessarily the prefixed cross-tool aliases used on Linux.
+          export PATH="/mingw32/bin:$PATH"
+          cc="$(command -v gcc)"
+          rc="$(command -v windres || command -v i686-w64-mingw32-windres)"
+          test "$("$cc" -dumpmachine)" = i686-w64-mingw32
+          "$cc" --version
+          "$rc" --version
+          mkdir -p evidence build/controller-test/vlc
+          make TOOLCHAIN=gcc PREFIX= CC="$cc" WINDRES="$rc" 2>&1 | tee evidence/build.log
+          "$cc" -std=c99 -DUNICODE -D_UNICODE -static-libgcc -shared tests/fake_vlc.c -o build/controller-test/vlc/libvlc.dll
+          "$cc" -std=c99 -DUNICODE -D_UNICODE -Wall -Wextra -Werror -static-libgcc tests/player_options_test.c src/player.c -luser32 -lgdi32 -o build/controller-test/player_options_test.exe
+          build/controller-test/player_options_test.exe 2>&1 | tee evidence/controller-test.log
       - shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
