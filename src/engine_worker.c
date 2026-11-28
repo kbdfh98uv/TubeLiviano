@@ -348,6 +348,14 @@ static DWORD WINAPI actor_main(void *unused) {
                 }
             }
             retain_ms = r->retain_ms;
+            /* Python/JS/VLC may have consumed RAM since queueing. */
+            if (retain_ms) {
+                MEMORYSTATUSEX memory;
+                memory.dwLength=sizeof(memory);
+                if (!GlobalMemoryStatusEx(&memory) ||
+                    memory.ullAvailPhys < (r->resolve ? 256ULL : 128ULL)*1024*1024)
+                    retain_ms=0;
+            }
             keep=success && retain_ms && !cancelled(r);
             if(!success && r->failure!=ENGINE_FAILURE_EXTRACT) kill_session(&s);
             idle=GetTickCount();

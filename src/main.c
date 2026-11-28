@@ -14,7 +14,7 @@
 #include "settings.h"
 #include "stream_cache.h"
 
-#define VERSION L"0.5.5"
+#define VERSION L"0.6.0"
 #define DONE (WM_APP+1)
 #define FS_ESCAPE 0x5450
 #define FS_F11 0x5451
@@ -23,13 +23,16 @@ enum { NONE, DO_SEARCH, DO_PLAY, DO_OFFLINE };
 typedef struct {
     Engine engine; /* Immutable request configuration owned by this worker. */
     int action, height;
-    BOOL fallback, ok;
+    BOOL fallback, ok, via_bridge;
     WCHAR input[2048], error[768];
     WCHAR *bridge_request;
-    EngineResult results[ENGINE_MAX_RESULTS];
     LONG complete;
     int count;
-    EngineStreams streams;
+    /* Search and resolve are mutually exclusive. */
+    union {
+        EngineResult results[ENGINE_MAX_RESULTS];
+        EngineStreams streams;
+    } payload;
 } Work;
 static HWND wnd, query, search, paste, list, quality, mode, bridge;
 static HWND play, pausebtn, cancelbtn, retry, offline, status, video, labels;
@@ -47,6 +50,11 @@ static Engine engine;
 static WCHAR base[MAX_PATH], lasturl[2048], lastquery[2048], err[768], engine_error[768];
 static EngineResult results[ENGINE_MAX_RESULTS];
 static int result_count, last_action, pending, last_state = -1;
+/* Reuse the displayed results, not a duplicate result array. */
+static WCHAR recent_query[2048];
+static DWORD recent_query_at;
+static int recent_query_limit;
+#define SEARCH_TTL_MS 60000U
 static BOOL closing, playing, probed, engine_ok, testmode, pending_fresh;
 static StreamCache stream_cache;
 static EngineStreams candidate_streams;
@@ -92,12 +100,12 @@ static DWORD WINAPI run_work(void *data) {
     Work *w = (Work *)data;
     if (w->bridge_request)
         w->ok = bridge_search(w->bridge_request, cancel_event, w->engine.search_timeout_ms,
-                              w->engine.search_limit, w->results, &w->count, w->error, COUNT(w->error));
+                              w->engine.search_limit, w->payload.results, &w->count, w->error, COUNT(w->error));
     else if (w->action == DO_SEARCH)
-        w->ok = engine_search(&w->engine, w->input, cancel_event, w->results,
+        w->ok = engine_search(&w->engine, w->input, cancel_event, w->payload.results,
                              &w->count, w->error, COUNT(w->error));
     else w->ok = engine_resolve(&w->engine, w->input, w->height, w->fallback,
-                               cancel_event, &w->streams, w->error, COUNT(w->error));
+                               cancel_event, &w->payload.streams, w->error, COUNT(w->error));
     /* The UI owns w and frees it only after the thread has actually ended. */
     free(w->bridge_request);
     InterlockedExchange(&w->complete, 1);
@@ -131,7 +139,7 @@ static BOOL youtube(const WCHAR *s) {
            wcsncmp(s, L"http://youtube.com/", 19) == 0 ||
            wcsncmp(s, L"http://youtu.be/", 16) == 0;
 }
-static BOOL bridge_url(char *out, size_t cap, BOOL searching) {
+static BOOL bridge_url(char *out, size_t cap, BOOL searching, BOOL fresh) {
     WCHAR host[256]; char host8[768], source[6144], encoded[18432];
     WCHAR *token;
     char token8[256] = "";
@@ -163,10 +171,10 @@ static BOOL bridge_url(char *out, size_t cap, BOOL searching) {
     }
     encoded[n] = 0;
     int written = searching
-        ? _snprintf(out, cap, "%s/search?limit=%d&q=%s%s%s", host8, prefs.results_limit, encoded,
-                    token8[0] ? "&token=" : "", token8)
-        : _snprintf(out, cap, "%s/play?height=%d&url=%s%s%s", host8, height(), encoded,
-                    token8[0] ? "&token=" : "", token8);
+        ? _snprintf(out, cap, "%s/search?limit=%d&q=%s%s%s%s", host8, prefs.results_limit, encoded,
+                    token8[0] ? "&token=" : "", token8, fresh ? "&fresh=1" : "")
+        : _snprintf(out, cap, "%s/play?height=%d&url=%s%s%s%s", host8, height(), encoded,
+                    token8[0] ? "&token=" : "", token8, fresh ? "&fresh=1" : "");
     return written >= 0 && (size_t)written < cap;
 }
 static void cancel_player(void) {
@@ -216,12 +224,12 @@ static void launch(int action, BOOL fallback, BOOL fresh) {
     }
     if (action == DO_PLAY && via_bridge) {
         engine_worker_stop();
-        if (bridge_url(url, sizeof(url), FALSE)) open_stream(url, NULL, FALSE);
+        if (bridge_url(url, sizeof(url), FALSE, fresh)) open_stream(url, NULL, FALSE);
         return;
     }
     if (via_bridge) {
         engine_worker_stop();
-        if (!bridge_url(url, sizeof(url), TRUE)) return;
+        if (!bridge_url(url, sizeof(url), TRUE, fresh)) return;
     } else if (!engine_ok) { fail(engine_error); return; }
     if(action==DO_PLAY) {
         EngineStreams recent;
@@ -235,6 +243,20 @@ static void launch(int action, BOOL fallback, BOOL fresh) {
             }
             return;
         }
+    }
+    if (action == DO_SEARCH && !via_bridge) {
+        if (!fresh && result_count && recent_query[0] &&
+            recent_query_limit == engine.search_limit &&
+            (DWORD)(GetTickCount()-recent_query_at) < SEARCH_TTL_MS &&
+            !wcscmp(recent_query,lastquery)) {
+            perf_mark("search_cache_hit");
+            if (SendMessageW(list,LB_GETCURSEL,0,0)==LB_ERR)
+                SendMessageW(list,LB_SETCURSEL,0,0);
+            text(L"Resultados recientes. Reintentar actualiza la búsqueda.");
+            enable_retry(TRUE); EnableWindow(cancelbtn,prewarmed || !engine_worker_closed());
+            return;
+        }
+        if (fresh) recent_query[0]=0;
     }
     if (action == DO_SEARCH && prefs.prewarm_player) {
         MEMORYSTATUSEX m;
@@ -252,7 +274,7 @@ static void launch(int action, BOOL fallback, BOOL fresh) {
         }
     }
     task->engine = engine;
-    task->action = action; task->height = height(); task->fallback = fallback;
+    task->action = action; task->height = height(); task->fallback = fallback; task->via_bridge=via_bridge;
     lstrcpynW(task->input, action == DO_SEARCH ? lastquery : lasturl, COUNT(task->input));
     ResetEvent(cancel_event);
     worker = CreateThread(NULL, 0, run_work, task, 0, NULL);
@@ -287,16 +309,21 @@ static void finish_work(void) {
     if (w->action == DO_SEARCH) {
         int i;
         result_count = w->count;
-        memcpy(results, w->results, sizeof(results));
+        memcpy(results, w->payload.results, sizeof(results));
+        recent_query[0]=0;
+        if (!w->via_bridge && result_count) {
+            lstrcpynW(recent_query,w->input,COUNT(recent_query));
+            recent_query_limit=w->engine.search_limit; recent_query_at=GetTickCount();
+        }
         SendMessageW(list, LB_RESETCONTENT, 0, 0);
         for (i = 0; i < result_count; ++i) SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)results[i].title);
         if (result_count) SendMessageW(list, LB_SETCURSEL, 0, 0);
         text(result_count ? L"Elegí un resultado y pulsá Reproducir (o hacé doble clic)." : L"Sin resultados. Probá otro título.");
         enable_retry(TRUE); EnableWindow(cancelbtn, prewarmed || !engine_worker_closed());
-    } else if(open_stream(w->streams.video,w->streams.audio,FALSE) && !w->fallback) {
+    } else if(open_stream(w->payload.streams.video,w->payload.streams.audio,FALSE) && !w->fallback) {
         /* Cache only after actual picture/audio proof. Never keep a failed or
          * merely extracted stream, and never renew a cache hit's expiry. */
-        candidate_streams=w->streams; candidate_height=w->height;
+        candidate_streams=w->payload.streams; candidate_height=w->height;
         lstrcpynW(candidate_url,w->input,COUNT(candidate_url));
         candidate_resolved=GetTickCount(); candidate_pending=TRUE;
     }

@@ -10,8 +10,8 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-PORTABLE = DIST / "TubeLiviano_Portable_0.5.5_x86.zip"
-SOURCES = DIST / "TubeLiviano_ThirdParty_Sources_0.5.5.zip"
+PORTABLE = DIST / "TubeLiviano_Portable_0.6.0_x86.zip"
+SOURCES = DIST / "TubeLiviano_ThirdParty_Sources_0.6.0.zip"
 PREFIX = "TubeLiviano/"
 
 
@@ -154,7 +154,7 @@ class PortableArchive(unittest.TestCase):
     def test_source_companion_and_external_report(self):
         self.assertTrue(SOURCES.is_file(), "Third-party source companion is missing")
         report = json.loads((DIST / "package-report.json").read_text())
-        self.assertEqual(report["version"], "0.5.5")
+        self.assertEqual(report["version"], "0.6.0")
         self.assertEqual(report["portable"]["file"], PORTABLE.name)
         self.assertEqual(report["upstream_sources"]["file"], SOURCES.name)
         self.assertEqual(report["portable"]["bytes"], PORTABLE.stat().st_size)

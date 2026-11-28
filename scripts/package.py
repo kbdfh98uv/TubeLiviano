@@ -18,7 +18,7 @@ import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.5.5'
+VERSION = '0.6.0'
 ENGINE_PLUGIN = Path('plugins/tubeliviano/yt_dlp_plugins/extractor/tubeliviano.py')
 
 # This exact reduced profile must be used by the offline playback validation.

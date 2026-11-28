@@ -51,11 +51,12 @@ static int fake_engine(int argc,WCHAR **argv) {
     if(!n || n>=MAX_PATH)return 3;
     output=_wfopen(file,L"ab");
     if(!output)return 4;
-    fputs(has(argc,argv,L"--check-formats") ? "probe\n" : "resolve\n",output);
+    fputs(has(argc,argv,L"--dump-json") ? "search\n" : has(argc,argv,L"--check-formats") ? "probe\n" : "resolve\n",output);
     if(fclose(output))return 5;
     if(GetEnvironmentVariableW(L"TL_LATENCY_ENGINE_MS",delay,CAP(delay)))ms=(DWORD)_wtoi(delay);
     Sleep(ms);
-    puts("https://fixture/video");
+    if(has(argc,argv,L"--dump-json")) puts("{\"id\":\"abcdefghijk\",\"title\":\"Fixture search\"}");
+    else puts("https://fixture/video");
     return 0;
 }
 static int calls(BOOL *probed) {
@@ -169,6 +170,28 @@ static void normal_flow(void) {
     }
     CHECK(close_app(&process,7000));
 }
+static BOOL wait_search(void) {
+    DWORD start=GetTickCount();
+    do {
+        if(IsWindowEnabled(GetDlgItem(app,RETRY)) &&
+           SendMessageW(GetDlgItem(app,RESULTS),LB_GETCOUNT,0,0)==1) return TRUE;
+        Sleep(10);
+    }while(GetTickCount()-start<6000);
+    return FALSE;
+}
+static void search_cache_flow(void) {
+    PROCESS_INFORMATION process; DWORD before;
+    DeleteFileW(engine_log);
+    CHECK(launch(&process));if(!process.hProcess)return;
+    CHECK(await_app(&process));if(!app){CHECK(close_app(&process,3000));return;}
+    CHECK(SetWindowTextW(GetDlgItem(app,QUERY),L"fixture search"));
+    CHECK(click(SEARCH,1500)); CHECK(wait_search()); CHECK(calls(NULL)==1);
+    before=GetTickCount();
+    CHECK(click(SEARCH,1500)); CHECK(wait_search()); CHECK(calls(NULL)==1);
+    CHECK(GetTickCount()-before<600);
+    CHECK(click(RETRY,1500)); CHECK(wait_search()); CHECK(calls(NULL)==2);
+    CHECK(close_app(&process,7000));
+}
 static void slow_bootstrap_lifecycle(void) {
     PROCESS_INFORMATION process;DWORD before;DWORD_PTR result=0;
     SetEnvironmentVariableW(L"TL_FAKE_VLC_INIT_MS",L"1800");
@@ -247,7 +270,7 @@ static BOOL write_report(const WCHAR *name) {
 }
 int wmain(int argc,WCHAR **argv) {
     const WCHAR *report=NULL;WCHAR self[MAX_PATH];int i;
-    if(has(argc,argv,L"--get-url"))return fake_engine(argc,argv);
+    if(has(argc,argv,L"--get-url") || has(argc,argv,L"--dump-json"))return fake_engine(argc,argv);
     if(argc<3){puts("usage: latency_gui_test.exe APP.exe FAKE_VLC.dll [--baseline] [--report ABS_JSON]");return 2;}
     for(i=3;i<argc;++i) {
         if(!lstrcmpW(argv[i],L"--baseline"))baseline=TRUE;
@@ -262,7 +285,7 @@ int wmain(int argc,WCHAR **argv) {
     SetEnvironmentVariableW(L"TL_FAKE_VLC_FAIL_NEW",L"0");
     SetEnvironmentVariableW(L"TL_LATENCY_ENGINE_MS",L"900");
     CHECK(GetModuleFileNameW(NULL,self,MAX_PATH)>0);
-    if(create_stage(argv[1],argv[2],self)){normal_flow();if(!baseline)slow_bootstrap_lifecycle();}
+    if(create_stage(argv[1],argv[2],self)){normal_flow();if(!baseline){slow_bootstrap_lifecycle();search_cache_flow();}}
     CHECK(write_report(report));cleanup();
     puts("Synthetic extractor/VLC only: controlled phase model, not real YouTube or hardware latency.");
     printf("Latency GUI: %d checks; %d failures\n",checks,failures);
