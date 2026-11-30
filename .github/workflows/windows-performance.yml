@@ -8,6 +8,7 @@ on:
       - 'scripts/bench-windows.py'
       - 'scripts/diagnose-http.py'
       - 'scripts/profile-youtube.py'
+      - 'scripts/summarize-trace.py'
       - 'bridge/**'
       - 'plugins/**'
       - 'src/**'
@@ -100,6 +101,7 @@ jobs:
           python3 -m py_compile scripts/diagnose-http.py
           python3 scripts/diagnose-http.py --self-test
           python3 scripts/profile-youtube.py --self-test
+          python3 scripts/summarize-trace.py --self-test
           cc -std=c99 -Wall -Wextra -Werror tests/engine_failure_policy_test.c -o /tmp/tl-failure-policy
           /tmp/tl-failure-policy
   bridge-regressions:

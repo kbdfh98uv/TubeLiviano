@@ -174,7 +174,7 @@ sigue usando el motor local; pegar un enlace permite usar el puente directamente
 
 ## Probar, compilar y verificar
 
-**Diagnostico.cmd** abre la aplicación con telemetría nativa optativa en XP y Windows modernos, sin Python. Reproducí un vídeo público y cerrá la ventana; el script muestra una carpeta temporal con `trace.tsv` y `resultado.txt`. La traza incluye eventos fijos de clic, extracción, caché, reintento, VLC y primera imagen/audio. No incluye URLs, cabeceras ni credenciales. No mide DNS o TLS por separado y no implica reproducción online verificada.
+**Diagnostico.cmd** abre la aplicación con telemetría nativa optativa en XP y Windows modernos, sin Python. Reproducí un vídeo público y cerrá la ventana; el script muestra una carpeta temporal con `trace.tsv` y `resultado.txt`. La traza incluye eventos fijos de clic, extracción, caché, reintento, VLC y primera imagen/audio. No incluye URLs, cabeceras ni credenciales. No mide DNS o TLS por separado y no implica reproducción online verificada. En un equipo moderno con Python, `python source/scripts/summarize-trace.py trace.tsv --out tiempos.json` resume las latencias por clic sin incluir identificadores de proceso ni enlaces.
 
 
 En Windows, cerrá otras instancias y ejecutá **`Probar_offline.cmd`** desde la

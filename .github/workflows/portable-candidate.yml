@@ -2,7 +2,7 @@ name: Portable x86 test candidate
 on:
   push:
     branches: [perf/tubeliviano-0.6.0, perf/tubeliviano-0.6.0-validation]
-    paths: ['.github/workflows/portable-candidate.yml', 'scripts/diagnose-http.py', 'scripts/diagnostico.cmd', 'scripts/probar-offline.cmd', 'src/**', 'plugins/**', 'tests/**', 'Makefile']
+    paths: ['.github/workflows/portable-candidate.yml', 'scripts/diagnose-http.py', 'scripts/diagnostico.cmd', 'scripts/probar-offline.cmd', 'scripts/summarize-trace.py', 'src/**', 'plugins/**', 'tests/**', 'Makefile']
   workflow_dispatch:
 permissions:
   contents: read
@@ -109,6 +109,8 @@ jobs:
             $stats = Get-Content $report -Raw | ConvertFrom-Json
             if (!$stats.complete -or !$stats.passed -or $stats.displayed_pictures -lt 1 -or $stats.played_audio_buffers -lt 1) { throw "No decoded A/V proof: $height" }
             if (!(Test-Path $env:TUBELIVIANO_TRACE)) { throw "Missing native trace: $height" }
+            python scripts/summarize-trace.py $env:TUBELIVIANO_TRACE --require-av --out (Join-Path $reports "offline-$height-timing.json")
+            if ($LASTEXITCODE -ne 0) { throw "Invalid native A/V timing evidence: $height" }
             Write-Host "Offline ${height}p passed: displayed=$($stats.displayed_pictures), audio=$($stats.played_audio_buffers)"
           }
           Remove-Item Env:TUBELIVIANO_TRACE
