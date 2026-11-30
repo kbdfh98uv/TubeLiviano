@@ -105,3 +105,5 @@ la relación de bytes recibidos del modo directo.
 Código propio bajo MIT; FFmpeg y yt-dlp conservan sus respectivas licencias.
 
 En 0.6.0 se conservan hasta cuatro búsquedas y dos resoluciones recientes en RAM durante 60 segundos, sin renovar la expiración al reutilizar. Reintentar envía `fresh=1`. Si una URL reutilizada falla antes del primer dato, se resuelve una vez de nuevo; no se almacenan videos ni se omite la validación TLS.
+
+El puente 0.6.0 puede enviar cabeceras HTTP ordinarias obtenidas del extractor para cada entrada (User-Agent, Referer, Origin, Accept y Accept-Language). No copia cookies, Authorization ni cabeceras arbitrarias. No modifica TLS ni acredita acceso a un vídeo denegado. La caché de resolución mantiene su TTL desde el inicio de extracción y descarta streams con final anormal observado.

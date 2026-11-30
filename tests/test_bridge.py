@@ -56,6 +56,18 @@ class BridgeValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.ffmpeg_command("ffmpeg", ["source"], 720)
 
+    def test_media_headers_are_allowlisted_per_input(self):
+        info = {"http_headers": {"User-Agent": "Example", "Cookie": "secret",
+                                 "Authorization": "Bearer secret", "Referer": "bad\r\nvalue"}}
+        item = {"http_headers": {"User-Agent": "Audio", "Accept": "audio/*"}}
+        self.assertEqual(bridge.media_headers(info, item), {"user-agent": "Audio", "accept": "audio/*"})
+        cmd = bridge.ffmpeg_command("ffmpeg", ["https://example.test/v", "https://example.test/a"], 240,
+                                    headers=[bridge.media_headers(info, {}), bridge.media_headers(info, item)])
+        fields = [cmd[i+1] for i, value in enumerate(cmd) if value == "-headers"]
+        self.assertEqual(fields, ["user-agent: Example\r\n", "accept: audio/*\r\nuser-agent: Audio\r\n"])
+        self.assertNotIn("secret", str(cmd))
+        self.assertNotIn("-headers", bridge.ffmpeg_command("ffmpeg", ["local.mp4"], 240, headers=[{"User-Agent": "Example"}]))
+
     def test_optional_javascript_runtime_is_one_argument(self):
         options = bridge.parser().parse_args([])
         self.assertNotIn("--js-runtimes", bridge.resolver_command(options, "https://youtu.be/test"))
@@ -86,6 +98,26 @@ class RunningBridge:
 
 
 class BridgeHTTP(unittest.TestCase):
+    def test_concurrent_process_cleanup_has_single_owner(self):
+        runner = RunningBridge()
+        self.addCleanup(runner.close)
+        child = object()
+        runner.server.active.add(child)
+        entered, release = threading.Event(), threading.Event()
+        def cleanup(process):
+            entered.set()
+            release.wait(2)
+        with patch.object(bridge, "stop_tree", side_effect=cleanup) as stop:
+            thread = threading.Thread(target=runner.server.stop_process, args=(child,))
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                runner.server.stop_process(child)
+                self.assertEqual(stop.call_count, 1)
+            finally:
+                release.set()
+                thread.join(2)
+
     def test_search_cache_and_fresh(self):
         runner = RunningBridge(token="test-token")
         self.addCleanup(runner.close)
@@ -196,12 +228,12 @@ class BridgeStreaming(unittest.TestCase):
             while runner.server.busy.locked() and time.monotonic() < deadline:
                 time.sleep(.02)
             self.assertFalse(runner.server.busy.locked())
-        with patch.object(bridge.Handler, "resolve", return_value=([str(self.clip)], False)) as resolve:
+        with patch.object(bridge.Handler, "resolve", return_value=([str(self.clip)], False, [{}])) as resolve:
             play()
             self.assertEqual(resolve.call_count, 1)
             play()
             self.assertEqual(resolve.call_count, 1)
-            runner.server.stream_cache.put(key, ((str(self.clip) + ".missing",), False))
+            runner.server.stream_cache.put(key, ((str(self.clip) + ".missing",), False, ({},)))
             play()
             self.assertEqual(resolve.call_count, 2)
             play("&fresh=1")

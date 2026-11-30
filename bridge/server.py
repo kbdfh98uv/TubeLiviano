@@ -163,16 +163,40 @@ def drain_stderr(pipe, tail: bytearray) -> None:
         pass
 
 
+# Ordinary media-request headers from the authorized extractor response only.
+# Never pass cookies, bearer tokens, arbitrary custom headers or CR/LF to FFmpeg.
+MEDIA_HEADER_NAMES = {"user-agent", "referer", "origin", "accept", "accept-language"}
+
+
+def media_headers(info, item):
+    result = {}
+    for obj in (info, item):
+        fields = obj.get("http_headers")
+        if not isinstance(fields, dict):
+            continue
+        for name, value in fields.items():
+            if (isinstance(name, str) and name.lower() in MEDIA_HEADER_NAMES
+                    and isinstance(value, str) and 0 < len(value) <= 4096
+                    and all(32 <= ord(c) < 127 for c in value)):
+                result[name.lower()] = value
+    return result
+
+
 def ffmpeg_command(executable: str, sources: list[str], height: int,
-                   realtime: bool = True, copy: bool = False) -> list[str]:
+                   realtime: bool = True, copy: bool = False, headers=None) -> list[str]:
     if height not in HEIGHTS or not 1 <= len(sources) <= 2:
         raise ValueError("Perfil o cantidad de entradas inválidos")
     command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin"]
-    for source in sources:
+    if headers is not None and len(headers) != len(sources):
+        raise ValueError("Cantidad de cabeceras inválida")
+    for index, source in enumerate(sources):
         if realtime:
             command += ["-re"]
         if source.startswith(("http://", "https://")):
             command += ["-rw_timeout", "15000000"]
+            fields = media_headers({}, {"http_headers": headers[index]}) if headers else {}
+            if fields:
+                command += ["-headers", "".join(f"{name}: {value}\r\n" for name, value in sorted(fields.items()))]
         if source.startswith("https://"):
             command += ["-tls_verify", "1"]
             ca = ssl.get_default_verify_paths().cafile
@@ -221,7 +245,7 @@ def resolver_command(options, url: str, height=240) -> list[str]:
                "--use-extractors", "youtube", "--encoding", "utf-8"]
     if options.js_runtime:
         command += ["--js-runtimes", options.js_runtime]
-    fields = "%(.{url,vcodec,acodec,height,width,fps,tbr,protocol,requested_formats})j"
+    fields = "%(.{url,vcodec,acodec,height,width,fps,tbr,protocol,http_headers,requested_formats})j"
     return command + ["-f", selector, "--print", fields, "--", url]
 
 
@@ -255,9 +279,12 @@ class BridgeServer(ThreadingHTTPServer):
 
     def stop_process(self, process):
         if process is not None:
-            stop_tree(process)
+            # Exactly one caller owns cleanup, even during concurrent shutdown.
             with self.active_lock:
-                self.active.discard(process)
+                if process not in self.active:
+                    return
+                self.active.remove(process)
+            stop_tree(process)
 
     def stop_children(self):
         self.stopping.set()
@@ -341,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
     def resolve(self, url, height):
         opts = self.server.options
         if opts.test_file:
-            return [str(Path(opts.test_file).resolve())], False
+            return [str(Path(opts.test_file).resolve())], False, [{}]
         try:
             info = json.loads(self.extract(resolver_command(opts, url, height), 256 * 1024))
             formats = info.get("requested_formats") or [info]
@@ -351,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
                 or any(ord(c) <= 32 for c in u) for u in urls
             ):
                 raise ValueError
-            return urls, compatible(formats, height)
+            return urls, compatible(formats, height), [media_headers(info, item) for item in formats]
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise BridgeError("El motor devolvió datos de formato inválidos") from exc
 
@@ -422,33 +449,37 @@ class Handler(BaseHTTPRequestHandler):
             hit = None if opts.test_file or fresh else self.server.stream_cache.get(key)
             if hit is not None:
                 try:
-                    self.stream(hit[0], hit[1], height, cached=True)
+                    complete = self.stream(hit[0], hit[1], height, cached=True, headers=hit[2])
+                    if not complete:
+                        self.server.stream_cache.remove(key)
                     return
                 except BridgeError:
                     # No HTTP headers were sent; retry once with fresh URLs.
                     self.server.stream_cache.remove(key)
                     if self.disconnected():
                         return
-            sources, copy = self.resolve(url, height)
             stamp = time.monotonic()
+            sources, copy, headers = self.resolve(url, height)
             def remember():
                 if not opts.test_file:
-                    self.server.stream_cache.put(key, (tuple(sources), copy), created=stamp)
-            self.stream(sources, copy, height, on_first=remember)
+                    self.server.stream_cache.put(key, (tuple(sources), copy, tuple(headers)), created=stamp)
+            complete = self.stream(sources, copy, height, on_first=remember, headers=headers)
+            if not complete:
+                self.server.stream_cache.remove(key)
         except (BridgeError, FileNotFoundError) as exc:
             self.answer(502, str(exc))
         finally:
             self.server.busy.release()
             self.close_connection = True
 
-    def stream(self, sources, copy, height, cached=False, on_first=None):
+    def stream(self, sources, copy, height, cached=False, on_first=None, headers=None):
         """Only failures before sending headers permit a fresh retry."""
         process = None
         stopped = threading.Event()
         reader = errors = None
         headers_sent = False
         try:
-            process = self.server.start_process(ffmpeg_command(self.server.options.ffmpeg, sources, height, copy=copy))
+            process = self.server.start_process(ffmpeg_command(self.server.options.ffmpeg, sources, height, copy=copy, headers=headers))
             output = queue.Queue(maxsize=4)
             tail = bytearray()
             reader = threading.Thread(target=pipe_reader, args=(process.stdout, output, stopped), daemon=True)
@@ -470,7 +501,10 @@ class Handler(BaseHTTPRequestHandler):
                 if chunk is None:
                     if not headers_sent:
                         raise BridgeError("FFmpeg no produjo imagen. Compruebe libx264/AAC y la fuente.")
-                    break
+                    try:
+                        return process.wait(timeout=2) == 0
+                    except subprocess.TimeoutExpired:
+                        return False
                 first = not headers_sent
                 if first:
                     self.send_response(200)
@@ -489,6 +523,7 @@ class Handler(BaseHTTPRequestHandler):
         except BridgeError:
             if not headers_sent:
                 raise
+            return False
         finally:
             stopped.set()
             self.server.stop_process(process)
