@@ -51,3 +51,25 @@ El [registro de CI de corrección](https://github.com/kbdfh98uv/TubeLiviano/acti
 La rama de validación incorpora diagnóstico HTTP del extractor empaquetado, conteos por modalidad y mediciones de primer byte, sin almacenar URLs de medios, valores de cabeceras o credenciales. Los resultados no equivalen a reproducción decodificada ni demuestran la causa del 403. La prueba en CI utiliza un video público y se detiene ante denegación o límites; no usa credenciales ni cambia controles de acceso. La construcción del portable reemplaza el directorio del motor moderno en lugar de superponer archivos antiguos. El ZIP sigue marcado como experimental y el workflow conserva evidencia aunque falle la prueba HTTP.
 
 Criterios de cierre: resultados CI completos, comparación A/B reproducible con 20 muestras, reproducción real con imagen/audio, auditoría de dependencias/importaciones y prueba XP SP3/Atom. No publicar release estable ni atribuir una mejora de latencia hasta tener evidencia. La compatibilidad XP/Atom física sigue sin verificarse.
+
+
+## Continuación 30/11/2026: comparación completada y diagnóstico vivo
+
+La [CI A/B 46170903051](https://github.com/kbdfh98uv/TubeLiviano/actions/runs/46170903051) terminó correctamente: 412 comprobaciones sintéticas de controlador y 110 GUI sin fallos; 20/20 ensayos por versión/perfil. Datos del log del job compare (mediana / p95, ms), mismo entorno y audio dummy:
+
+| Métrica | 0.5.5 | 0.6.0 |
+| --- | ---: | ---: |
+| Primer color 144p | 579,5 / 652 | 569 / 618 |
+| Primer color 240p | 569 / 617 | 601 / 616 |
+| Primer color 360p | 480 / 623 | 485,5 / 621 |
+| Primer A/V estadístico 240p | 406 / 407 | 406 / 407 |
+| Extractor --version | 460,5 / 464 | 460,5 / 496 |
+| RSS pico clip 240p (bytes) | 37701632 / 37916672 | 37734400 / 37863424 |
+
+No se observa una mejora general de latencia offline; a 240p la mediana de primer color aumenta 32 ms. No confundir `--version` con resolver un vídeo ni extrapolar al Atom.
+
+La [CI 46522293485](https://github.com/kbdfh98uv/TubeLiviano/actions/runs/46522293485) subió un ZIP candidato de 54.655.612 bytes, pero el test HTTP emitió advertencia: 0/3 extracciones. La [CI 46522353778](https://github.com/kbdfh98uv/TubeLiviano/actions/runs/46522353778) volvió a superar 412 + 110 controles y empaquetó el candidato; la comprobación HTTP estricta falló (0/3, 1328/1078/1063 ms). El fallo de red no está resuelto y el verde del run anterior NO acredita acceso a YouTube.
+
+El commit [b9fa26d](https://github.com/kbdfh98uv/TubeLiviano/commit/b9fa26d4aaa79740ff05e2c3ed2293d92a73980d) añade clasificación limitada de errores sin copiar stderr, pruebas offline de categorías, escritura atómica del informe y parada inmediata ante denegación del medio. Su CI debe verificarse antes de atribuirle resultados. No modifica VLC ni el frontend. Si el runner exige autenticación o deniega el acceso, conservar la evidencia y probar en la red del usuario de forma autorizada; no modificar controles de acceso.
+
+El ZIP candidato se descarga desde Artifacts de los runs, no como release definitiva. La prueba CLI de diagnóstico usa Python en un host moderno y se encuentra en `source/scripts/diagnose-http.py` dentro del portable. Consultar `--help` y `--self-test`; no requiere modificar la instalación del Atom ni implica que el frontend reproduzca vídeo en línea.
