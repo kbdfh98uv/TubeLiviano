@@ -222,7 +222,9 @@ def main():
     result["preflight_ok"] = ready
     if not ready:
         result["resolve_success"] = summary([])
-        output.write_text(json.dumps(result, indent=2) + "\\n", encoding="utf-8")
+        temporary = output.with_name(output.name + ".tmp")
+        temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(output)
         print("Extractor or JavaScript runtime preflight failed; see report.")
         return
     stop = False

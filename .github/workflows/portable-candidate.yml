@@ -84,10 +84,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Public YouTube HTTP smoke test (not decoded playback)
+        if: always()
         shell: pwsh
         timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
+          if (!(Test-Path candidate/TubeLiviano/engines/modern/yt-dlp.exe)) { throw 'Candidate engine was not staged; no HTTP result' }
           python scripts/diagnose-http.py --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Diagnostic self-test failed' }
           # Public yt-dlp test video; no login, cookies or access bypass.

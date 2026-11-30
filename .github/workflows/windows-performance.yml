@@ -50,6 +50,12 @@ jobs:
           build/controller-test/player_options_test.exe 2>&1 | tee evidence/controller-test.log
           "$cc" -std=c99 -municode -Wall -Wextra -Werror -static-libgcc tests/latency_gui_test.c -o build/controller-test/latency_gui_test.exe
           build/controller-test/latency_gui_test.exe "$(cygpath -w "$PWD/build/portable/TubeLiviano.exe")" "$(cygpath -w "$PWD/build/controller-test/vlc/libvlc.dll")" --report "$(cygpath -w "$PWD/evidence/latency-gui.json")" 2>&1 | tee evidence/latency-gui.log
+          common=(-std=c99 -D__USE_MINGW_ANSI_STDIO=0 -Os -march=i686 -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0501 -DWINVER=0x0501 -Wall -Wextra -Werror -municode -static-libgcc)
+          "$cc" "${common[@]}" tests/engine_fixture.c -o build/controller-test/engine_fixture.exe
+          "$cc" "${common[@]}" -DENGINE_TEST_TIMEOUT_MS=5000 tests/engine_test.c src/engine.c src/engine_worker.c src/engine_process.c src/os_detect.c -luser32 -lgdi32 -lshell32 -lwinhttp -o build/controller-test/engine_test.exe
+          "$cc" "${common[@]}" -DENGINE_WORKER_REUSE_MS=200 tests/engine_worker_test.c src/engine_worker.c src/engine_process.c -luser32 -lgdi32 -lshell32 -lwinhttp -o build/controller-test/engine_worker_test.exe
+          build/controller-test/engine_test.exe 2>&1 | tee evidence/engine-test.log
+          build/controller-test/engine_worker_test.exe 2>&1 | tee evidence/engine-worker-test.log
           make -C build/baseline-src TOOLCHAIN=gcc PREFIX= CC="$cc" WINDRES="$rc" 2>&1 | tee evidence/baseline-build.log
       - shell: pwsh
         run: |
