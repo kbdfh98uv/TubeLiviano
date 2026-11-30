@@ -43,3 +43,11 @@ En docs/evidence/0.5.5/youtube-240.json: inicialización 65,6 ms, selector 1,7 m
 2. Experimentar con una variable por commit de prueba, registrar antes/después en el commit de aceptación o reversión solo cuando CI produzca evidencia. No aceptar cambios por una única muestra ni eliminar funcionalidades.
 3. XP físico: probar portable candidato de CI en VM XP SP3 x86 y Atom N270/512 MB; clips 144/240/360, búsqueda directa y puente, cancelar/reintentar/cerrar, memoria de todo el árbol, paginación, sonido audible, cuadro visible y 20 repeticiones por condición. Windows 10/11 reales también pendientes. No usar un EXE candidato como release definitivo.
 4. No abrir PR hasta CI verde, revisión PE/imports y resultados revisados. No se ha medido el beneficio de las optimizaciones 0.6.0.
+
+## Validación del 30/11/2026
+
+El [registro de CI de corrección](https://github.com/kbdfh98uv/TubeLiviano/actions/runs/46170661356/job/141058117467) confirma compilación x86, 412 controles del reproductor y 110 comprobaciones GUI sin fallos. La comparación A/B no se ejecutó porque Git no estaba en PATH de MSYS2 (exit 127). El commit 1587bfe trasladó la creación del worktree a PowerShell, pero su nueva ejecución todavía no está verificada aquí. El PR #2 fue integrado; esto no demuestra una release validada.
+
+La rama de validación incorpora diagnóstico HTTP del extractor empaquetado, conteos por modalidad y mediciones de primer byte, sin almacenar URLs de medios, valores de cabeceras o credenciales. Los resultados no equivalen a reproducción decodificada ni demuestran la causa del 403. La prueba en CI utiliza un video público y se detiene ante denegación o límites; no usa credenciales ni cambia controles de acceso. La construcción del portable reemplaza el directorio del motor moderno en lugar de superponer archivos antiguos. El ZIP sigue marcado como experimental y el workflow conserva evidencia aunque falle la prueba HTTP.
+
+Criterios de cierre: resultados CI completos, comparación A/B reproducible con 20 muestras, reproducción real con imagen/audio, auditoría de dependencias/importaciones y prueba XP SP3/Atom. No publicar release estable ni atribuir una mejora de latencia hasta tener evidencia. La compatibilidad XP/Atom física sigue sin verificarse.
