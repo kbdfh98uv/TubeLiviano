@@ -131,6 +131,10 @@ int wmain(void)
     CHECK(!strcmp(streams.audio, "https://fixture/audio?x=3&y=4"));
     CHECK(!engine_resolve(&engine, L"https://fixture/fallback", 240, FALSE, event, &streams, error, 2048));
     CHECK(engine.failure==ENGINE_FAILURE_EXTRACT && engine_format_probe_allowed(&engine));
+    CHECK(!engine_resolve(&engine,L"https://fixture/blocked",240,FALSE,event,&streams,error,2048));
+    CHECK(engine.failure==ENGINE_FAILURE_BLOCKED && !engine_format_probe_allowed(&engine));
+    CHECK(!engine_resolve(&engine,L"https://fixture/ratelimit",240,FALSE,event,&streams,error,2048));
+    CHECK(engine.failure==ENGINE_FAILURE_BLOCKED && !engine_format_probe_allowed(&engine));
     CHECK(engine_resolve(&engine, L"https://fixture/fallback", 240, TRUE, event, &streams, error, 2048));
     CHECK(engine.failure==ENGINE_FAILURE_NONE && !engine_format_probe_allowed(&engine));
     CHECK(!engine_resolve(&engine, L"https://fixture/muxed", 720, FALSE, event, &streams, error, 2048));

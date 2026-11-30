@@ -5,6 +5,7 @@
 #define _UNICODE
 #endif
 #include "engine.h"
+#include "engine_failure_policy.h"
 #include "engine_process.h"
 #include "os_detect.h"
 #include "engine_worker.h"
@@ -220,6 +221,7 @@ static BOOL run(Engine *engine, const WCHAR *const *args, size_t argc,
         engine->failure=exitcode==1 ? ENGINE_FAILURE_EXTRACT : ENGINE_FAILURE_PROCESS;
         int chars = MultiByteToWideChar(CP_UTF8, 0, err, (int)(errlen > 900 ? 900 : errlen), detail, 1023);
         detail[chars > 0 ? chars : 0] = 0;
+        if (exitcode==1 && tl_explicit_denial(detail)) engine->failure=ENGINE_FAILURE_BLOCKED;
         if (chars > 0) message(error, cap, detail);
         else message(error, cap, L"yt-dlp fallo sin detalles. Puede faltar un framework o YouTube pedir verificacion/HTTP 429.");
         goto cleanup;

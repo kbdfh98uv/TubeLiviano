@@ -19,7 +19,8 @@ typedef enum {
     ENGINE_FAILURE_IO,
     ENGINE_FAILURE_CANCELLED,
     ENGINE_FAILURE_ARGUMENT,
-    ENGINE_FAILURE_PROCESS
+    ENGINE_FAILURE_PROCESS,
+    ENGINE_FAILURE_BLOCKED /* Explicit denial; do not probe formats again. */
 } EngineFailure;
 
 typedef struct {

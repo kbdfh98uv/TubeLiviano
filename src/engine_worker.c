@@ -5,6 +5,7 @@
 #define _UNICODE
 #endif
 #include "engine_worker.h"
+#include "engine_failure_policy.h"
 #include "perf_trace.h"
 #include "engine_process.h"
 #include <stdio.h>
@@ -196,7 +197,7 @@ static void exited(Session *s, Request *r, BOOL before_ready) {
     if(s->errors_used) {
         int n=MultiByteToWideChar(CP_UTF8,0,s->errors_text,(int)(s->errors_used>900 ? 900 : s->errors_used),detail,1199);
         detail[n>0 ? n : 0]=0;
-        fail(r,code==1 ? ENGINE_FAILURE_EXTRACT : ENGINE_FAILURE_PROCESS,detail);
+        fail(r,code==1 ? (tl_explicit_denial(detail) ? ENGINE_FAILURE_BLOCKED : ENGINE_FAILURE_EXTRACT) : ENGINE_FAILURE_PROCESS,detail);
     } else fail(r,code==1 ? ENGINE_FAILURE_EXTRACT : ENGINE_FAILURE_PROCESS,
         L"El motor termino sin completar su respuesta. Reintente o use el puente.");
 }
@@ -227,7 +228,7 @@ static int frame(Session *s, Request *r, BOOL hello) {
         WCHAR detail[768];
         int n=MultiByteToWideChar(CP_UTF8,0,s->buffer+header,(int)(length>750 ? 750 : length),detail,767);
         detail[n>0 ? n : 0]=0;
-        fail(r,ENGINE_FAILURE_EXTRACT,n ? detail : L"El motor no pudo resolver la peticion.");
+        fail(r,tl_explicit_denial(detail) ? ENGINE_FAILURE_BLOCKED : ENGINE_FAILURE_EXTRACT,n ? detail : L"El motor no pudo resolver la peticion.");
     } else {
         r->output=HeapAlloc(GetProcessHeap(),0,length+1);
         if(!r->output) { fail(r,ENGINE_FAILURE_IO,L"Memoria insuficiente para la respuesta del motor."); return 2; }

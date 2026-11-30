@@ -95,6 +95,8 @@ int wmain(int argc, WCHAR **argv)
         !wcsstr(argv[js + 1], L"\\runtimes\\qjs.exe")) return 94;
     if (!fmt || fmt + 1 >= argc || !wcsstr(argv[fmt + 1], L"[fps<=30]") ||
         !wcsstr(argv[fmt + 1], L"[vcodec^=avc1]") || !wcsstr(argv[fmt + 1], L"[acodec^=mp4a]")) return 93;
+    if (!wcscmp(target,L"https://fixture/blocked")) { fputs("ERROR: HTTP Error 403: Forbidden",stderr); return 1; }
+    if (!wcscmp(target,L"https://fixture/ratelimit")) { fputs("ERROR: HTTP Error 429: Too Many Requests",stderr); return 1; }
     if (!wcscmp(target, L"https://fixture/fallback") && !has(argc, argv, L"--check-formats")) return 1;
     if (!wcscmp(target, L"https://fixture/bad")) { puts("file:///c:/secret.mp4"); return 0; }
     if (!wcscmp(target, L"https://fixture/control")) { puts("https://fixture/video\tbad"); return 0; }

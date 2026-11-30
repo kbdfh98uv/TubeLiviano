@@ -11,7 +11,7 @@ endif
 LDFLAGS = -mwindows -static-libgcc -Wl,--gc-sections,--no-insert-timestamp,--major-os-version,5,--minor-os-version,1,--major-subsystem-version,5,--minor-subsystem-version,1 -s
 LDLIBS = -luser32 -lgdi32 -lshell32 -lwinhttp
 SOURCES = src/bridge_client.c src/main.c src/player.c src/engine.c src/os_detect.c src/settings.c src/ui.c src/stream_cache.c src/engine_worker.c src/engine_process.c
-HEADERS = src/perf_trace.h src/player.h src/engine.h src/os_detect.h src/settings.h src/ui.h src/stream_cache.h src/engine_worker.h src/engine_process.h
+HEADERS = src/engine_failure_policy.h src/perf_trace.h src/player.h src/engine.h src/os_detect.h src/settings.h src/ui.h src/stream_cache.h src/engine_worker.h src/engine_process.h
 
 .PHONY: all clean clips deps package
 all: build/portable/TubeLiviano.exe

@@ -90,6 +90,8 @@ jobs:
         run: |
           python3 -m py_compile scripts/diagnose-http.py
           python3 scripts/diagnose-http.py --self-test
+          cc -std=c99 -Wall -Wextra -Werror tests/engine_failure_policy_test.c -o /tmp/tl-failure-policy
+          /tmp/tl-failure-policy
   bridge-regressions:
     runs-on: ubuntu-latest
     timeout-minutes: 8

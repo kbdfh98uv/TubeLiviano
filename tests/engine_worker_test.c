@@ -64,6 +64,7 @@ static int fixture(void) {
         if(!wcscmp(mode,L"partial")) { fputs("TLW1 OK 100\nx",stdout); fflush(stdout); Sleep(INFINITE); }
         if(!wcscmp(mode,L"bad")) { puts("TLW1 OK 999999999999"); fflush(stdout); Sleep(INFINITE); }
         if(!wcscmp(mode,L"nul")) { fwrite("TLW1 OK 3\na\0b\n",1,14,stdout); fflush(stdout); Sleep(INFINITE); }
+        if(!wcscmp(mode,L"blocked")) { reply("ERROR","HTTP Error 429: Too Many Requests"); break; }
         if(!wcscmp(mode,L"error")) { reply("ERROR","Fallo extractor de prueba"); break; }
         if(resolve) {
             reply("OK",!wcscmp(mode,L"split") ? "https://cdn.invalid/video\nhttps://cdn.invalid/audio\n" : "https://cdn.invalid/video\n");
@@ -175,6 +176,8 @@ int wmain(int argc,WCHAR **argv) {
     mode(L"noisy"); CHECK(search(NULL,2000,&out,error)==ENGINE_WORKER_HANDLED); CHECK(out!=NULL); free_output(&out); stop();
     mode(L"error"); CHECK(search(NULL,2000,&out,error)==ENGINE_WORKER_HANDLED); CHECK(!out);
     CHECK(engine.failure==ENGINE_FAILURE_EXTRACT && wcsstr(error,L"Fallo extractor")); CHECK(wait_closed(2000));
+    mode(L"blocked"); CHECK(search(NULL,2000,&out,error)==ENGINE_WORKER_HANDLED); CHECK(!out);
+    CHECK(engine.failure==ENGINE_FAILURE_BLOCKED); CHECK(wait_closed(2000));
     mode(L"loader"); CHECK(search(NULL,2000,&out,error)==ENGINE_WORKER_HANDLED); CHECK(!out);
     CHECK(engine.failure==ENGINE_FAILURE_LOADER && wcsstr(error,L"DLL")); CHECK(wait_closed(2000));
     for(i=0;i<2;++i) {
