@@ -35,7 +35,7 @@ def summarize(rows):
         # TickCount wraps every 49.7 days. Concurrent trace writers can append
         # slightly out of order; order by elapsed time, not file position.
         origin = local[0][0]
-        elapsed = sorted(((tick-origin) & MASK, event) for tick, event in local)
+        elapsed = sorted((((tick-origin) & MASK, event) for tick, event in local), key=lambda row: row[0])
         # Use a half-range bound; do not interpret very old / ambiguous traces.
         if elapsed[-1][0] >= 1 << 31:
             raise ValueError("Ambiguous timing or out-of-order first event")
@@ -72,6 +72,8 @@ def self_test():
     sessions = summarize(rows)["processes"][0]["sessions"]
     assert sessions[0]["first_av_ms"] == 40
     assert sessions[1]["first_av_ms"] is None
+    same_tick = read_events(["10\t1\tplay_click\n", "10\t1\tdisplayed_picture_observed\n", "10\t1\tplayed_audio_buffer_observed\n"])
+    assert summarize(same_tick)["processes"][0]["sessions"][0]["first_av_ms"] == 0
     try:
         read_events(["1\t12\thttps://secret.example\n"])
     except ValueError:
