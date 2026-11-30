@@ -91,6 +91,11 @@ class PortableArchive(unittest.TestCase):
         self.assertIn(b"\r\n", batch)
         self.assertIsNone(re.search(rb"(?<!\r)\n", batch), "XP batch contains non-CRLF lines")
         self.assertIn(b"findstr", batch)
+        diagnostic = self.read("Diagnostico.cmd")
+        self.assertTrue(diagnostic.isascii())
+        self.assertIn(b"\r\n", diagnostic)
+        self.assertIsNone(re.search(rb"(?<!\r)\n", diagnostic))
+        self.assertIn(b"TUBELIVIANO_TRACE", diagnostic)
         for name in self.names:
             with self.subTest(name=name):
                 self.assertTrue(name.startswith(PREFIX))
