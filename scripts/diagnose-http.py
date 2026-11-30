@@ -76,6 +76,27 @@ def probe(url, headers, timeout):
         return {"result": "network_error", "elapsed_ms": ms(start)}
 
 
+def classify_error(stderr):
+    """Return a bounded category, never the original extractor message."""
+    err = stderr.lower()
+    patterns = (
+        ("rate_limit", (b"http error 429", b"too many requests")),
+        ("access_denied", (b"http error 403", b"forbidden")),
+        ("authentication_required", (b"sign in", b"log in", b"login required", b"not a bot")),
+        ("content_unavailable", (b"video unavailable", b"private video", b"not available in your country", b"age-restricted")),
+        ("invalid_option", (b"no such option", b"unrecognized arguments", b"invalid option")),
+        ("js_runtime", (b"javascript runtime", b"quickjs", b"challenge solving", b"signature extraction", b"nsig extraction")),
+        ("format_unavailable", (b"requested format is not available", b"no video formats found", b"no suitable formats")),
+        ("certificate_error", (b"certificate verify failed", b"certificate verification", b"ssl:")),
+        ("network_timeout", (b"timed out", b"timeout")),
+        ("network_error", (b"unable to download", b"connection refused", b"network is unreachable", b"getaddrinfo failed")),
+    )
+    for category, needles in patterns:
+        if any(needle in err for needle in needles):
+            return category
+    return "unknown_extract_error"
+
+
 def extract(args):
     selector = (
         "best[height<=%d][fps<=30][vcodec^=avc1][acodec^=mp4a]/"
@@ -98,7 +119,8 @@ def extract(args):
         err = process.stderr.lower()
         return {"resolve_ms": elapsed, "result": "extract_error",
                 "exit_code": process.returncode, "http_429": b"http error 429" in err,
-                "http_403": b"http error 403" in err}, []
+                "http_403": b"http error 403" in err,
+                "error_category": classify_error(err)}, []
     try:
         info = json.loads(process.stdout)
         formats = info.get("requested_formats") or [info]
@@ -145,6 +167,20 @@ def main():
                                 {"http_headers": {"Referer": "a\r\nb"}}) == {"user-agent": "test"}
         assert selected_headers({"http_headers": []}, {}) == {}
         assert summary([1, 2, 3]) == {"n": 3, "median_ms": 2, "p95_ms": 3}
+        for raw, expected in (
+            (b"HTTP Error 429", "rate_limit"),
+            (b"HTTP Error 403: Forbidden", "access_denied"),
+            (b"Sign in to confirm you're not a bot", "authentication_required"),
+            (b"Private video", "content_unavailable"),
+            (b"no such option: --example", "invalid_option"),
+            (b"No supported JavaScript runtime", "js_runtime"),
+            (b"Requested format is not available", "format_unavailable"),
+            (b"CERTIFICATE_VERIFY_FAILED: certificate verify failed", "certificate_error"),
+            (b"Connection timed out", "network_timeout"),
+            (b"Unable to download webpage", "network_error"),
+            (b"arbitrary signed URL or secret", "unknown_extract_error"),
+        ):
+            assert classify_error(raw) == expected
         print("Offline diagnostic self-test passed")
         return
     if not args.engine or not args.quickjs or not args.url or not public_host(
@@ -165,8 +201,12 @@ def main():
     for i in range(args.runs):
         row, streams = extract(args)
         row.update(run=i + 1, probes=[])
-        if row.get("http_429") or row.get("http_403"):
+        if row.get("error_category") in {
+            "rate_limit", "access_denied", "authentication_required",
+            "content_unavailable", "invalid_option", "certificate_error",
+        }:
             stop = True
+            result["stop_reason"] = row["error_category"]
         for url, headers, format_id in streams:
             modes = ("default", "extractor_headers") if i % 2 == 0 else ("extractor_headers", "default")
             for mode in modes:
@@ -174,15 +214,23 @@ def main():
                 record.update(mode=mode, format_id=format_id,
                               available_header_names=sorted(headers))
                 row["probes"].append(record)
-                if record.get("status") == 429:
+                if record.get("status") in (403, 429):
                     stop = True
+                    result["stop_reason"] = "media_http_" + str(record["status"])
                     break
             if stop:
                 break
         result["runs"].append(row)
         result["resolve_success"] = summary([r["resolve_ms"] for r in result["runs"]
                                              if r["result"] == "ok"])
-        result["stopped_on_extractor_denial_or_rate_limit"] = stop
+        result["error_categories"] = {}
+        for entry in result["runs"]:
+            category = entry.get("error_category")
+            if category:
+                result["error_categories"][category] = result["error_categories"].get(category, 0) + 1
+        result["stopped_on_extractor_denial_or_rate_limit"] = result.get("stop_reason") in {
+            "access_denied", "rate_limit", "authentication_required",
+        }
         result["media_by_mode"] = {}
         for mode in ("default", "extractor_headers"):
             probes = [p for r in result["runs"] for p in r["probes"] if p["mode"] == mode]
@@ -194,13 +242,14 @@ def main():
                 "first_byte_ms": summary([p["first_byte_ms"] for p in probes
                                           if p.get("first_byte_ms") is not None]),
             }
-        # Two paired 403 responses already establish a denial on this host.
-        # Do not repeatedly probe a blocked endpoint.
+        # Stop immediately on media denial; do not probe the other mode.
         if any(p.get("status") == 403 for p in row["probes"]):
             result["stopped_after_media_denial"] = True
             stop = True
-        output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-        print("Run %d: %s, %.1f ms" % (i + 1, row["result"], row["resolve_ms"]))
+        temporary = output.with_name(output.name + ".tmp")
+        temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(output)
+        print("Run %d: %s, %.1f ms" % (i + 1, row.get("error_category", row["result"]), row["resolve_ms"]))
         if stop:
             break
         if i + 1 < args.runs:
