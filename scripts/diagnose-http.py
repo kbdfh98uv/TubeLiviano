@@ -10,6 +10,7 @@ player modifications; this measures HTTP, not decoded first audio/video.
 import argparse
 import json
 import math
+import re
 import statistics
 import subprocess
 import time
@@ -83,7 +84,7 @@ def classify_error(stderr):
         ("rate_limit", (b"http error 429", b"too many requests")),
         ("access_denied", (b"http error 403", b"forbidden")),
         ("authentication_required", (b"sign in", b"log in", b"login required", b"not a bot", b"confirm your age")),
-        ("content_unavailable", (b"video unavailable", b"video not available", b"private video", b"not available in your country", b"age-restricted")),
+        ("content_unavailable", (b"video unavailable", b"video not available", b"video is unavailable", b"video is not available", b"private video", b"not available in your country", b"age-restricted")),
         ("invalid_option", (b"no such option", b"unrecognized arguments", b"invalid option", b"error: no such option", b"invalid format specification")),
         ("loader_error", (b"failed to load python dll", b"failed to execute script", b"modulenotfounderror", b"importerror", b"pyinstaller")),
         ("extractor_error", (b"unable to extract", b"please report this issue", b"unsupported url")),
@@ -97,6 +98,22 @@ def classify_error(stderr):
         if any(needle in err for needle in needles):
             return category
     return "unknown_extract_error"
+
+
+def error_shape(stderr, stdout):
+    """Fixed structural markers only; never return raw output, IDs or URLs."""
+    lower = stderr.lower()
+    codes = sorted({int(code) for code in re.findall(rb"\bhttp(?: error| status)?[ :]+([45][0-9]{2})\b", lower)})
+    tags = []
+    for marker, label in ((b"[youtube]", "youtube"), (b"[generic]", "generic"),
+                          (b"[debug]", "debug"), (b"error:", "error"),
+                          (b"warning:", "warning"), (b"traceback", "traceback")):
+        if marker in lower:
+            tags.append(label)
+    out = stdout.strip()
+    return {"http_codes": codes, "stderr_tags": tags,
+            "stderr_lines": len(stderr.splitlines()),
+            "stdout_kind": "empty" if not out else "null" if out == b"null" else "other"}
 
 
 def extract(args):
@@ -126,7 +143,8 @@ def extract(args):
                 "exit_code": process.returncode, "http_429": b"http error 429" in err,
                 "http_403": b"http error 403" in err,
                 "error_category": category,
-                "stderr_bytes": len(process.stderr), "stdout_bytes": len(process.stdout)}, []
+                "stderr_bytes": len(process.stderr), "stdout_bytes": len(process.stdout),
+                **error_shape(process.stderr, process.stdout)}, []
     try:
         info = json.loads(process.stdout)
         formats = info.get("requested_formats") or [info]
@@ -178,6 +196,8 @@ def main():
             (b"HTTP Error 403: Forbidden", "access_denied"),
             (b"Sign in to confirm you're not a bot", "authentication_required"),
             (b"Private video", "content_unavailable"),
+            (b"This video is unavailable", "content_unavailable"),
+            (b"This video is not available", "content_unavailable"),
             (b"no such option: --example", "invalid_option"),
             (b"No supported JavaScript runtime", "js_runtime"),
             (b"Requested format is not available", "format_unavailable"),
@@ -187,6 +207,10 @@ def main():
             (b"arbitrary signed URL or secret", "unknown_extract_error"),
         ):
             assert classify_error(raw) == expected
+        shape = error_shape(b"ERROR: [youtube] SECRET_ID: HTTP Error 503\n", b"null\n")
+        assert shape == {"http_codes": [503], "stderr_tags": ["youtube", "error"],
+                         "stderr_lines": 1, "stdout_kind": "null"}
+        assert "SECRET_ID" not in json.dumps(shape)
         print("Offline diagnostic self-test passed")
         return
     if not args.engine or not args.quickjs or not args.url or not public_host(
@@ -286,6 +310,8 @@ def main():
         if row["result"] == "extract_error":
             print("  exit=%d stderr_bytes=%d stdout_bytes=%d" %
                   (row["exit_code"], row["stderr_bytes"], row["stdout_bytes"]))
+            print("  http_codes=%s tags=%s stdout=%s" %
+                  (row["http_codes"], row["stderr_tags"], row["stdout_kind"]))
         if stop:
             break
         if i + 1 < args.runs:
