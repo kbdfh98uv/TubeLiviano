@@ -55,13 +55,13 @@ BOOL engine_init(Engine *engine, const WCHAR *base, WCHAR *error, size_t cap)
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         engine->failure=ENGINE_FAILURE_IO;
         message(error, cap, engine->xp
-                ? L"Falta engines\\xp\\yt-dlp.exe. Extraiga el ZIP completo; Windows antiguo usa el motor XP."
-                : L"Falta engines\\modern\\yt-dlp.exe. Extraiga el ZIP completo; Windows 10/11 usa el motor oficial x86.");
+                ? L"Falta engines\\xp\\yt-dlp.exe. Extraiga todo el ZIP."
+                : L"Falta engines\\modern\\yt-dlp.exe. Extraiga todo el ZIP.");
         return FALSE;
     }
     if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
         engine->failure=ENGINE_FAILURE_IO;
-        message(error,cap,L"La ruta de yt-dlp.exe es una carpeta, no un ejecutable. Extraiga el ZIP completo en una carpeta nueva.");
+        message(error,cap,L"yt-dlp.exe es una carpeta. Extraiga el ZIP en otra carpeta.");
         return FALSE;
     }
     message(error, cap, L"");
@@ -121,7 +121,7 @@ static BOOL run(Engine *engine, const WCHAR *const *args, size_t argc,
         goto cleanup;
     }
     environment=engine_child_environment();
-    if (!environment) { message(error,cap,L"No se pudo preparar el entorno independiente del motor."); goto cleanup; }
+    if (!environment) { message(error,cap,L"No se pudo aislar el entorno del motor."); goto cleanup; }
     if (!engine_command_arg(command, &used, engine->exe)) goto too_long;
     for (i = 0; i < argc; ++i) if (!engine_command_arg(command, &used, args[i])) goto too_long;
     if (cancel && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) {
@@ -148,7 +148,7 @@ static BOOL run(Engine *engine, const WCHAR *const *args, size_t argc,
         }
     }
     if (input == INVALID_HANDLE_VALUE || !job) {
-        message(error, cap, L"No se pudo preparar la cancelacion segura del motor."); goto cleanup;
+        message(error, cap, L"No se pudo preparar la cancelacion."); goto cleanup;
     }
     ZeroMemory(&startup, sizeof(startup)); startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -160,16 +160,16 @@ static BOOL run(Engine *engine, const WCHAR *const *args, size_t argc,
         if (GetLastError() == ERROR_BAD_EXE_FORMAT)
         {
             engine->failure=ENGINE_FAILURE_LOADER;
-            message(error, cap, L"Motor incompatible: compruebe que ambos motores sean x86 y el motor XP tenga su framework.");
+            message(error, cap, L"Motor incompatible: revise x86 y framework XP.");
         }
         else
-            message(error, cap, L"No se pudo iniciar yt-dlp. Extraiga el ZIP completo y revise antivirus/permisos.");
+            message(error, cap, L"No inicia yt-dlp. Revise ZIP, antivirus y permisos.");
         goto cleanup;
     }
     started = TRUE;
     /* Assign before ResumeThread, so even immediately-spawned descendants belong to us. */
     if (!AssignProcessToJobObject(job, process.hProcess) || ResumeThread(process.hThread) == (DWORD)-1) {
-        message(error, cap, L"Windows no permite controlar el proceso del motor. No se iniciara sin cancelacion segura.");
+        message(error, cap, L"Windows impide la cancelacion segura del motor.");
         goto cleanup;
     }
     CloseHandle(writeout); writeout = NULL;
@@ -182,12 +182,12 @@ static BOOL run(Engine *engine, const WCHAR *const *args, size_t argc,
         }
         if ((DWORD)(GetTickCount() - start) >= timeout) {
             engine->failure=ENGINE_FAILURE_TIMEOUT;
-            message(error, cap, L"El motor excedio el tiempo de espera. Reintente o cambie de calidad; tambien puede usar el puente.");
+            message(error, cap, L"Tiempo agotado. Reintente, cambie calidad o use Puente.");
             goto cleanup;
         }
         if (!drain(readout, out, OUTPUT_LIMIT, &outlen, FALSE)) {
             engine->failure=ENGINE_FAILURE_OUTPUT;
-            message(error, cap, L"La respuesta del motor excede el limite de memoria."); goto cleanup;
+            message(error, cap, L"Respuesta del motor demasiado grande."); goto cleanup;
         }
         drain(readerr, err, STDERR_LIMIT, &errlen, TRUE);
         if (WaitForSingleObject(process.hProcess, 15) == WAIT_OBJECT_0) break;
@@ -201,18 +201,18 @@ static BOOL run(Engine *engine, const WCHAR *const *args, size_t argc,
     drain(readerr, err, STDERR_LIMIT, &errlen, TRUE);
     if (memchr(out,0,outlen)) {
         engine->failure=ENGINE_FAILURE_OUTPUT;
-        message(error,cap,L"El motor devolvio una respuesta con bytes NUL invalidos. Reintente o actualice el motor correspondiente.");
+        message(error,cap,L"Respuesta con bytes NUL. Reintente o actualice el motor.");
         goto cleanup;
     }
     if (!GetExitCodeProcess(process.hProcess, &exitcode)) {
-        message(error,cap,L"No se pudo leer el resultado del proceso del motor.");
+        message(error,cap,L"No se pudo leer la respuesta del motor.");
         goto cleanup;
     }
     if (exitcode != 0) {
         WCHAR detail[1024];
         if (exitcode==0xC0000139UL || exitcode==0xC0000135UL || exitcode==0xC000007BUL) {
             engine->failure=ENGINE_FAILURE_LOADER;
-            _snwprintf(detail,1024,L"Motor %ls: fallo DLL 0x%08lX en Windows %lu.%lu. Extraiga el ZIP completo en una carpeta nueva, sin mezclar motores; tambien puede usar Puente.",
+            _snwprintf(detail,1024,L"Motor %ls: fallo DLL 0x%08lX (Windows %lu.%lu). Extraiga el ZIP sin mezclar motores o use Puente.",
                        engine->xp ? L"XP" : L"oficial",(unsigned long)exitcode,
                        (unsigned long)engine->os_major,(unsigned long)engine->os_minor);
             message(error,cap,detail);
@@ -223,7 +223,7 @@ static BOOL run(Engine *engine, const WCHAR *const *args, size_t argc,
         detail[chars > 0 ? chars : 0] = 0;
         if (exitcode==1 && tl_explicit_denial(detail)) engine->failure=ENGINE_FAILURE_BLOCKED;
         if (chars > 0) message(error, cap, detail);
-        else message(error, cap, L"yt-dlp fallo sin detalles. Puede faltar un framework o YouTube pedir verificacion/HTTP 429.");
+        else message(error, cap, L"yt-dlp fallo. Revise framework o verificacion de YouTube.");
         goto cleanup;
     }
     *output = out; out = NULL; ok = TRUE; engine->failure=ENGINE_FAILURE_NONE;
@@ -518,13 +518,13 @@ BOOL engine_parse_results(const char *output, int limit, EngineResult *results, 
     while (*line && *count < limit) {
         end = strchr(line, '\n'); if (!end) end = line + strlen(line);
         if (end != line && !parse_result(line, (size_t)(end - line), &results[*count])) {
-            message(error, cap, L"El motor devolvio resultados invalidos. Reintente la busqueda.");
+            message(error, cap, L"Resultados invalidos. Reintente la busqueda.");
             *count = 0; return FALSE;
         }
         if (end != line) ++*count;
         line = *end ? end + 1 : end;
     }
-    if (!*count) { message(error, cap, L"Sin resultados. Reintente con otro titulo o pegue un enlace."); return FALSE; }
+    if (!*count) { message(error, cap, L"Sin resultados. Pruebe otro titulo o enlace."); return FALSE; }
     return TRUE;
 }
 
@@ -579,12 +579,12 @@ BOOL engine_resolve(Engine *engine, const WCHAR *url, int height, BOOL fallback,
             if (count >= 2 || n >= ENGINE_URL_CAP ||
                 (strncmp(line, "https://", 8) && strncmp(line, "http://", 7))) {
                 engine->failure=ENGINE_FAILURE_OUTPUT;
-                message(error, cap, L"El motor no devolvio uno o dos streams HTTP validos.");
+                message(error, cap, L"Se requieren uno o dos streams HTTP validos.");
                 HeapFree(GetProcessHeap(), 0, output); ZeroMemory(streams, sizeof(*streams)); return FALSE;
             }
             for (k = 0; k < n; ++k) if ((unsigned char)line[k] <= 32 || line[k] == 127) {
                 engine->failure=ENGINE_FAILURE_OUTPUT;
-                message(error, cap, L"El motor devolvio una URL con caracteres de control invalidos.");
+                message(error, cap, L"URL del motor con caracteres de control.");
                 HeapFree(GetProcessHeap(), 0, output); ZeroMemory(streams, sizeof(*streams)); return FALSE;
             }
             memcpy(count ? streams->audio : streams->video, line, n);
@@ -596,7 +596,7 @@ BOOL engine_resolve(Engine *engine, const WCHAR *url, int height, BOOL fallback,
     HeapFree(GetProcessHeap(), 0, output);
     if (!count) {
         engine->failure=ENGINE_FAILURE_OUTPUT;
-        message(error, cap, L"No hay un stream H.264/AAC dentro de este perfil. Cambie de calidad o use el puente."); return FALSE;
+        message(error, cap, L"Sin H.264/AAC para este perfil. Cambie calidad o use Puente."); return FALSE;
     }
     return TRUE;
 }

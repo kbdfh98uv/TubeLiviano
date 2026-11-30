@@ -65,7 +65,7 @@ static BOOL cancelled(const Request *r) {
 static BOOL deadline(Request *r, DWORD start) {
     if(cancelled(r)) { fail(r,ENGINE_FAILURE_CANCELLED,L"Cancelado."); return TRUE; }
     if((DWORD)(GetTickCount()-start)>=r->timeout) {
-        fail(r,ENGINE_FAILURE_TIMEOUT,L"El motor excedio el tiempo de espera. Reintente o cambie de calidad; tambien puede usar el puente.");
+        fail(r,ENGINE_FAILURE_TIMEOUT,L"Tiempo agotado. Reintente, cambie calidad o use Puente.");
         return TRUE;
     }
     return FALSE;
@@ -165,11 +165,11 @@ static BOOL start_session(Session *s, Request *r) {
     if(!CreateProcessW(r->engine.exe,command,NULL,NULL,TRUE,
         CREATE_NO_WINDOW|CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT,env,r->engine.base,&startup,&s->process)) {
         if(GetLastError()==ERROR_BAD_EXE_FORMAT)
-            fail(r,ENGINE_FAILURE_LOADER,L"Motor incompatible: compruebe que ambos motores sean x86 y el motor XP tenga su framework.");
+            fail(r,ENGINE_FAILURE_LOADER,L"Motor incompatible: revise x86 y framework XP.");
         goto done;
     }
     if(!AssignProcessToJobObject(s->job,s->process.hProcess) || ResumeThread(s->process.hThread)==(DWORD)-1) {
-        fail(r,ENGINE_FAILURE_IO,L"Windows no permite controlar el proceso del motor. No se iniciara sin cancelacion segura."); goto done;
+        fail(r,ENGINE_FAILURE_IO,L"Windows impide la cancelacion segura del motor."); goto done;
     }
     wcscpy(s->exe,r->engine.exe); wcscpy(s->base,r->engine.base); ok=TRUE;
 done:
@@ -189,7 +189,7 @@ static void exited(Session *s, Request *r, BOOL before_ready) {
         lock(); wcscpy(unsupported_exe,r->engine.exe); unlock(); return;
     }
     if(code==0xC0000139UL || code==0xC0000135UL || code==0xC000007BUL) {
-        _snwprintf(detail,1200,L"Motor %ls: fallo DLL 0x%08lX en Windows %lu.%lu. Extraiga el ZIP completo en una carpeta nueva, sin mezclar motores; tambien puede usar Puente.",
+        _snwprintf(detail,1200,L"Motor %ls: fallo DLL 0x%08lX (Windows %lu.%lu). Extraiga el ZIP sin mezclar motores o use Puente.",
             r->engine.xp ? L"XP" : L"oficial",(unsigned long)code,
             (unsigned long)r->engine.os_major,(unsigned long)r->engine.os_minor);
         fail(r,ENGINE_FAILURE_LOADER,detail); return;
@@ -199,7 +199,7 @@ static void exited(Session *s, Request *r, BOOL before_ready) {
         detail[n>0 ? n : 0]=0;
         fail(r,code==1 ? (tl_explicit_denial(detail) ? ENGINE_FAILURE_BLOCKED : ENGINE_FAILURE_EXTRACT) : ENGINE_FAILURE_PROCESS,detail);
     } else fail(r,code==1 ? ENGINE_FAILURE_EXTRACT : ENGINE_FAILURE_PROCESS,
-        L"El motor termino sin completar su respuesta. Reintente o use el puente.");
+        L"Respuesta incompleta. Reintente o use Puente.");
 }
 /* -1 invalid framing, 0 incomplete, 1 ready/OK, 2 extractor error. */
 static int frame(Session *s, Request *r, BOOL hello) {
@@ -231,7 +231,7 @@ static int frame(Session *s, Request *r, BOOL hello) {
         fail(r,tl_explicit_denial(detail) ? ENGINE_FAILURE_BLOCKED : ENGINE_FAILURE_EXTRACT,n ? detail : L"El motor no pudo resolver la peticion.");
     } else {
         r->output=HeapAlloc(GetProcessHeap(),0,length+1);
-        if(!r->output) { fail(r,ENGINE_FAILURE_IO,L"Memoria insuficiente para la respuesta del motor."); return 2; }
+        if(!r->output) { fail(r,ENGINE_FAILURE_IO,L"Sin memoria para la respuesta."); return 2; }
         memcpy(r->output,s->buffer+header,length); r->output[length]=0;
         r->failure=ENGINE_FAILURE_NONE; r->error[0]=0;
     }
@@ -243,18 +243,18 @@ static BOOL receive(Session *s, Request *r, DWORD start, BOOL hello) {
     for(;;) {
         int status;
         if(deadline(r,start)) return FALSE;
-        if(!drain(s)) { fail(r,ENGINE_FAILURE_OUTPUT,L"La respuesta del motor excede el limite de memoria o contiene bytes NUL invalidos."); return FALSE; }
+        if(!drain(s)) { fail(r,ENGINE_FAILURE_OUTPUT,L"Respuesta demasiado grande o con bytes NUL."); return FALSE; }
         status=invalid ? 0 : frame(s,r,hello);
         if(status==1) return TRUE;
         if(status==2) return FALSE;
         if(status<0) {
-            if(!hello) { fail(r,ENGINE_FAILURE_OUTPUT,L"El motor devolvio un protocolo invalido. Reintente o extraiga el ZIP completo."); return FALSE; }
+            if(!hello) { fail(r,ENGINE_FAILURE_OUTPUT,L"Protocolo invalido. Reintente o extraiga el ZIP."); return FALSE; }
             /* An older replacement engine may not implement plugin loading.
              * Only its clean/CLI-usage exit permits a one-shot fallback. */
             invalid=TRUE; invalid_start=GetTickCount();
         }
         if(invalid && GetTickCount()-invalid_start>1000) {
-            fail(r,ENGINE_FAILURE_OUTPUT,L"El motor devolvio un protocolo de inicio invalido."); return FALSE;
+            fail(r,ENGINE_FAILURE_OUTPUT,L"Inicio del motor: protocolo invalido."); return FALSE;
         }
         if(WaitForSingleObject(s->process.hProcess,15)==WAIT_OBJECT_0) {
             if(!drain(s)) { fail(r,ENGINE_FAILURE_OUTPUT,L"Respuesta del motor demasiado grande."); return FALSE; }
@@ -296,7 +296,7 @@ static BOOL send_request(Session *s, Request *r, DWORD start) {
     while(WaitForSingleObject(thread,15)!=WAIT_OBJECT_0) {
         BOOL aborted=deadline(r,start);
         if(!aborted && !drain(s)) {
-            fail(r,ENGINE_FAILURE_OUTPUT,L"La respuesta del motor excede el limite de memoria."); aborted=TRUE;
+            fail(r,ENGINE_FAILURE_OUTPUT,L"Respuesta del motor demasiado grande."); aborted=TRUE;
         }
         if(aborted) {
             kill_session(s);

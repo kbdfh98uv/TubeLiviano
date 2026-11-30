@@ -4,9 +4,10 @@
 
 /* English yt-dlp errors: only explicit denials suppress format probing.
  * A generic extraction failure remains eligible for the existing fallback. */
-static inline int tl_error_contains(const wchar_t *text, const wchar_t *needle)
+static inline int tl_error_contains(const wchar_t *text, const char *needle)
 {
-    const wchar_t *a, *b;
+    const wchar_t *a;
+    const char *b;
     if (!text || !needle || !*needle) return 0;
     for (; *text; ++text) {
         for (a = text, b = needle; *a && *b; ++a, ++b) {
@@ -21,14 +22,14 @@ static inline int tl_error_contains(const wchar_t *text, const wchar_t *needle)
 
 static inline int tl_explicit_denial(const wchar_t *text)
 {
-    return tl_error_contains(text, L"http error 403") ||
-           tl_error_contains(text, L"http error 429") ||
-           tl_error_contains(text, L"too many requests") ||
-           tl_error_contains(text, L"sign in to confirm") ||
-           tl_error_contains(text, L"login required") ||
-           tl_error_contains(text, L"private video") ||
-           tl_error_contains(text, L"video unavailable") ||
-           tl_error_contains(text, L"not available in your country") ||
-           tl_error_contains(text, L"age-restricted");
+    return tl_error_contains(text, "http error 403") ||
+           tl_error_contains(text, "http error 429") ||
+           tl_error_contains(text, "too many requests") ||
+           tl_error_contains(text, "sign in to confirm") ||
+           tl_error_contains(text, "login required") ||
+           tl_error_contains(text, "private video") ||
+           tl_error_contains(text, "video unavailable") ||
+           tl_error_contains(text, "not available in your country") ||
+           tl_error_contains(text, "age-restricted");
 }
 #endif

@@ -126,13 +126,13 @@ jobs:
           export PATH="/mingw32/bin:$PATH"
           mkdir -p size-evidence
           printf 'variant,bytes,sha256\n' > size-evidence/sizes.csv
-          for variant in current no-small-inline no-partial-inline no-loop-patterns no-ipa-sra; do
+          for variant in current merge-constants no-ipa-cp no-ident no-align-stringops; do
             case "$variant" in
               current) flags="" ;;
-              no-small-inline) flags="-fno-inline-small-functions" ;;
-              no-partial-inline) flags="-fno-partial-inlining" ;;
-              no-loop-patterns) flags="-fno-tree-loop-distribute-patterns" ;;
-              no-ipa-sra) flags="-fno-ipa-sra" ;;
+              merge-constants) flags="-fmerge-all-constants" ;;
+              no-ipa-cp) flags="-fno-ipa-cp" ;;
+              no-ident) flags="-fno-ident" ;;
+              no-align-stringops) flags="-mno-align-stringops" ;;
             esac
             rm -f build/portable/TubeLiviano.exe
             make TOOLCHAIN=gcc PREFIX= CC=gcc WINDRES=windres EXTRA_CFLAGS="$flags" > "size-evidence/$variant.log" 2>&1

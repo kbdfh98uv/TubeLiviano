@@ -149,18 +149,18 @@ BOOL settings_load(AppSettings *s, const WCHAR *base, WCHAR *notice, size_t cap)
     settings_defaults(s);
     set_notice(notice, cap, L"");
     if (!settings_paths(base, folder, path)) {
-        set_notice(notice, cap, L"No se pudo leer la carpeta portable. Se usan los valores predeterminados.");
+        set_notice(notice, cap, L"Carpeta ilegible. Se usan valores predeterminados.");
         return FALSE;
     }
     attrs = GetFileAttributesW(path);
     if (attrs == INVALID_FILE_ATTRIBUTES) {
         DWORD error = GetLastError();
         if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return TRUE;
-        set_notice(notice, cap, L"No se pudo leer TubeLiviano.ini. Se usan los valores predeterminados.");
+        set_notice(notice, cap, L"INI ilegible. Se usan valores predeterminados.");
         return FALSE;
     }
     if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
-        set_notice(notice, cap, L"TubeLiviano.ini no es un archivo. Se usan los valores predeterminados.");
+        set_notice(notice, cap, L"TubeLiviano.ini inválido. Se usan valores predeterminados.");
         return FALSE;
     }
 #define READ(section, key, member) s->member = read_number(path, L##section, L##key, s->member)
@@ -273,7 +273,7 @@ BOOL settings_save(const AppSettings *settings, const WCHAR *base, WCHAR *notice
 clean:
     DeleteFileW(temp);
 failed:
-    set_notice(notice, cap, L"Cambios aplicados a esta sesión. No se pudo guardar TubeLiviano.ini en la carpeta portable.");
+    set_notice(notice, cap, L"Cambios de sesión: no se pudo guardar TubeLiviano.ini.");
     return FALSE;
 }
 

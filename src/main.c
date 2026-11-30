@@ -159,7 +159,7 @@ static BOOL bridge_url(char *out, size_t cap, BOOL searching, BOOL fresh) {
         if (!utf8(p, token8, sizeof(token8))) return FALSE;
     }
     if (wcsncmp(host, L"http://", 7) || wcspbrk(host + 7, L" /?#@\\\t\r\n") || !host[7]) {
-        fail(L"Puente: escribí http://IP-DE-LA-PC:8787 (sin barra final). Consultá bridge/README.md.");
+        fail(L"Puente: http://IP-DE-LA-PC:8787 sin barra. Ver bridge/README.md.");
         return FALSE;
     }
     if (!utf8(host, host8, sizeof(host8)) || !utf8(searching ? lastquery : lasturl, source, sizeof(source))) return FALSE;
@@ -214,10 +214,10 @@ static void launch(int action, BOOL fallback, BOOL fresh) {
         int written=_snwprintf(path, COUNT(path), L"%ls\\media\\prueba-%d.mp4", base, height());
         if (written<0 || written>=(int)COUNT(path)) {
             path[0]=0;
-            fail(L"La ruta del clip es demasiado larga. Extraiga el ZIP en una carpeta corta."); return;
+            fail(L"La ruta del clip es larga. Usá una carpeta corta."); return;
         }
         if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
-            fail(L"Falta el clip offline. Extraé TODO el ZIP, incluida la carpeta media."); return;
+            fail(L"Falta el clip offline. Extraé todo el ZIP (media)."); return;
         }
         utf8(path, url, sizeof(url));
         open_stream(url, NULL, TRUE); return;
@@ -280,9 +280,9 @@ static void launch(int action, BOOL fallback, BOOL fresh) {
     worker = CreateThread(NULL, 0, run_work, task, 0, NULL);
     if (!worker) { free(task->bridge_request); free(task); task = NULL; fail(L"Windows no pudo iniciar el hilo del motor."); return; }
     EnableWindow(cancelbtn, TRUE);
-    text(action == DO_SEARCH ? L"Buscando… Cancelar libera el motor y sus subprocesos." :
-         fallback ? L"Primer intento falló. Verificando formatos compatibles una sola vez…" :
-         L"Resolviendo enlace… se abrirá directamente en VLC, sin descargar el video.");
+    text(action == DO_SEARCH ? L"Buscando… Cancelar libera el motor." :
+         fallback ? L"Verificando formatos compatibles una sola vez…" :
+         L"Resolviendo enlace… VLC abrirá el stream directamente.");
 }
 static void finish_work(void) {
     int next;
@@ -318,7 +318,7 @@ static void finish_work(void) {
         SendMessageW(list, LB_RESETCONTENT, 0, 0);
         for (i = 0; i < result_count; ++i) SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)results[i].title);
         if (result_count) SendMessageW(list, LB_SETCURSEL, 0, 0);
-        text(result_count ? L"Elegí un resultado y pulsá Reproducir (o hacé doble clic)." : L"Sin resultados. Probá otro título.");
+        text(result_count ? L"Elegí un resultado y pulsá Reproducir o doble clic." : L"Sin resultados. Probá otro título.");
         enable_retry(TRUE); EnableWindow(cancelbtn, prewarmed || !engine_worker_closed());
     } else if(open_stream(w->payload.streams.video,w->payload.streams.audio,FALSE) && !w->fallback) {
         /* Cache only after actual picture/audio proof. Never keep a failed or
@@ -466,7 +466,7 @@ static void configure(void) {
         wcscmp(previous.bridge_url,prefs.bridge_url)) && style.page==UI_RESULTS &&
        (last_action==DO_PLAY || last_action==DO_OFFLINE) && (playing || worker)) request(last_action);
     if(notice[0]) text(notice);
-    else text(L"Configuración aplicada. Búfer e hilos se aplican al abrir el próximo video.");
+    else text(L"Configuración guardada. Búfer e hilos: próximo video.");
 }
 /* XP has no EM_SETCUEBANNER. Paint a hint over the real, empty native edit;
  * keyboard selection, clipboard, accessibility name and undo stay native. */
@@ -573,14 +573,14 @@ static void tick(void) {
         }
         if (!testmode && last_action == DO_PLAY && !probed && SendMessageW(mode,CB_GETCURSEL,0,0) == 0) {
             probed = TRUE; launch(DO_PLAY,TRUE,TRUE);
-        } else fail(L"No se pudo reproducir. Reintentá, cambiá calidad o usá Puente. YouTube puede exigir verificación; consultá la guía.");
+        } else fail(L"No se pudo reproducir. Reintentá o usá Puente; YouTube puede exigir verificación.");
         return;
     }
     if (s != last_state) {
         last_state = s;
         if (tracing && s==2) perf_mark("buffering_observed");
         if (tracing && s==3) perf_mark("playing_observed");
-        if (s == 3) { EnableWindow(pausebtn,TRUE); text(L"Reproduciendo • H.264 • Cancelar detiene el motor y la reproducción."); }
+        if (s == 3) { EnableWindow(pausebtn,TRUE); text(L"Reproduciendo • H.264 • Cancelar detiene todo."); }
         else if (s == 4) { EnableWindow(pausebtn,TRUE); text(L"En pausa. Pulsá Pausa para continuar."); }
         else if (s == 6) { playing = FALSE; relayout(); text(L"Reproducción terminada."); enable_retry(TRUE); EnableWindow(cancelbtn,FALSE); EnableWindow(pausebtn,FALSE); }
     }
@@ -623,7 +623,7 @@ static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         EnableWindow(fullscreenbtn,FALSE);
         controls=(UiControls){query,search,paste,list,quality,mode,bridge,play,pausebtn,cancelbtn,retry,offline,NULL,NULL,video,settingsbtn,homebtn,resultsbtn,fullscreenbtn};
         labels=control(L"STATIC",L"",0,0);
-        status=control(L"STATIC",L"Escribí un título, pegá un enlace o probá imagen y audio sin Internet.",0,0);
+        status=control(L"STATIC",L"Buscá, pegá un enlace o probá imagen y audio offline.",0,0);
         controls.status=status; controls.labels=labels;
         ui_set_fonts(&style,&controls); loading_controls=FALSE;
         EnableWindow(cancelbtn,FALSE); EnableWindow(retry,FALSE); EnableWindow(pausebtn,FALSE);
@@ -708,7 +708,7 @@ static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             pending=NONE; candidate_pending=playback_cached=cached_ready=FALSE; SetEvent(cancel_event); engine_worker_stop(); cancel_player(); playing=FALSE;
             EnableWindow(pausebtn,FALSE); EnableWindow(cancelbtn,worker!=NULL);
             style.page=UI_HOME; relayout(); SetFocus(query);
-            text(L"Escribí un título o pegá un enlace. Tus resultados siguen en Resultados."); break;
+            text(L"Buscá o pegá un enlace. Se conservan los resultados."); break;
         case RESULTS_NAV: style.page=UI_RESULTS; relayout(); break;
         }
         return 0;
