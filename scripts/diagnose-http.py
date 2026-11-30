@@ -82,8 +82,8 @@ def classify_error(stderr):
     patterns = (
         ("rate_limit", (b"http error 429", b"too many requests")),
         ("access_denied", (b"http error 403", b"forbidden")),
-        ("authentication_required", (b"sign in", b"log in", b"login required", b"not a bot")),
-        ("content_unavailable", (b"video unavailable", b"private video", b"not available in your country", b"age-restricted")),
+        ("authentication_required", (b"sign in", b"log in", b"login required", b"not a bot", b"confirm your age")),
+        ("content_unavailable", (b"video unavailable", b"video not available", b"private video", b"not available in your country", b"age-restricted")),
         ("invalid_option", (b"no such option", b"unrecognized arguments", b"invalid option", b"error: no such option", b"invalid format specification")),
         ("loader_error", (b"failed to load python dll", b"failed to execute script", b"modulenotfounderror", b"importerror", b"pyinstaller")),
         ("extractor_error", (b"unable to extract", b"please report this issue", b"unsupported url")),
@@ -119,10 +119,13 @@ def extract(args):
     elapsed = ms(start)
     if process.returncode != 0:
         err = process.stderr.lower()
+        category = classify_error(err)
+        if category == "unknown_extract_error" and not err:
+            category = "no_stderr"
         return {"resolve_ms": elapsed, "result": "extract_error",
                 "exit_code": process.returncode, "http_429": b"http error 429" in err,
                 "http_403": b"http error 403" in err,
-                "error_category": classify_error(err),
+                "error_category": category,
                 "stderr_bytes": len(process.stderr), "stdout_bytes": len(process.stdout)}, []
     try:
         info = json.loads(process.stdout)
@@ -280,6 +283,9 @@ def main():
         temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         temporary.replace(output)
         print("Run %d: %s, %.1f ms" % (i + 1, row.get("error_category", row["result"]), row["resolve_ms"]))
+        if row["result"] == "extract_error":
+            print("  exit=%d stderr_bytes=%d stdout_bytes=%d" %
+                  (row["exit_code"], row["stderr_bytes"], row["stdout_bytes"]))
         if stop:
             break
         if i + 1 < args.runs:

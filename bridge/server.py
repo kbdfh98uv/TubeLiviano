@@ -68,6 +68,18 @@ class BridgeError(Exception):
     pass
 
 
+class BridgeDenied(BridgeError):
+    """An explicit denial is not a stale-cache retry opportunity."""
+
+
+def media_denied(tail):
+    lower = bytes(tail).lower()
+    return any(marker in lower for marker in (
+        b"http error 403", b"http error 429", b"403 forbidden",
+        b"429 too many requests", b"server returned 403", b"server returned 429",
+    ))
+
+
 def youtube_url(value: str) -> bool:
     """Reject arbitrary Internet/LAN URLs: this endpoint is not an open proxy."""
     try:
@@ -453,6 +465,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not complete:
                         self.server.stream_cache.remove(key)
                     return
+                except BridgeDenied:
+                    self.server.stream_cache.remove(key)
+                    raise
                 except BridgeError:
                     # No HTTP headers were sent; retry once with fresh URLs.
                     self.server.stream_cache.remove(key)
@@ -499,12 +514,18 @@ class Handler(BaseHTTPRequestHandler):
                 except queue.Empty:
                     continue
                 if chunk is None:
-                    if not headers_sent:
-                        raise BridgeError("FFmpeg no produjo imagen. Compruebe libx264/AAC y la fuente.")
                     try:
-                        return process.wait(timeout=2) == 0
+                        code = process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
+                        if not headers_sent:
+                            raise BridgeError("FFmpeg no terminó después de cerrar la salida")
                         return False
+                    errors.join(timeout=1)
+                    if not headers_sent:
+                        if media_denied(tail):
+                            raise BridgeDenied("El servidor de medios denegó el acceso (HTTP 403/429).")
+                        raise BridgeError("FFmpeg no produjo imagen. Compruebe libx264/AAC y la fuente.")
+                    return code == 0
                 first = not headers_sent
                 if first:
                     self.send_response(200)

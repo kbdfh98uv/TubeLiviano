@@ -118,6 +118,45 @@ class BridgeHTTP(unittest.TestCase):
                 release.set()
                 thread.join(2)
 
+    def test_denied_cached_stream_does_not_resolve_again(self):
+        runner = RunningBridge()
+        self.addCleanup(runner.close)
+        key = ("https://youtu.be/offline", 240)
+        runner.server.stream_cache.put(key, (("https://example.test/clip",), False, ({},)))
+        with patch.object(bridge.Handler, "stream", side_effect=bridge.BridgeDenied("HTTP 403")), \
+                patch.object(bridge.Handler, "resolve") as resolve:
+            conn = runner.connection()
+            try:
+                conn.request("GET", "/play?url=https://youtu.be/offline&height=240")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 502)
+                response.read()
+            finally:
+                conn.close()
+            self.assertEqual(resolve.call_count, 0)
+            self.assertIsNone(runner.server.stream_cache.get(key))
+
+    def test_abnormal_stream_completion_invalidates_cache(self):
+        runner = RunningBridge()
+        self.addCleanup(runner.close)
+        key = ("https://youtu.be/offline", 240)
+        def incomplete(handler, sources, copy, height, **kwargs):
+            kwargs["on_first"]()
+            handler.answer(200, "partial")
+            return False
+        with patch.object(bridge.Handler, "resolve", return_value=(["https://example.test/clip"], False, [{}])), \
+                patch.object(bridge.Handler, "stream", autospec=True, side_effect=incomplete):
+            conn = runner.connection()
+            try:
+                conn.request("GET", "/play?url=https://youtu.be/offline&height=240")
+                self.assertEqual(conn.getresponse().read(), b"partial")
+            finally:
+                conn.close()
+            deadline = time.monotonic() + 2
+            while runner.server.busy.locked() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertIsNone(runner.server.stream_cache.get(key))
+
     def test_search_cache_and_fresh(self):
         runner = RunningBridge(token="test-token")
         self.addCleanup(runner.close)
