@@ -9,7 +9,7 @@ permissions:
 jobs:
   build-test-portable:
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
@@ -82,8 +82,12 @@ jobs:
           python scripts/diagnose-http.py --engine candidate/TubeLiviano/engines/modern/yt-dlp.exe --quickjs candidate/TubeLiviano/runtimes/qjs.exe --url 'https://www.youtube.com/watch?v=BaW_jenozKc' --runs 3 --timeout 60 --out evidence/youtube-http.json
           if ($LASTEXITCODE -ne 0) { throw 'Diagnostic execution failed' }
           $report = Get-Content evidence/youtube-http.json -Raw | ConvertFrom-Json
-          if ($report.resolve_success.n -ne 3 -or $report.media_by_mode.default.successful_first_bytes -eq 0) {
-            Write-Warning 'Public YouTube HTTP smoke test inconclusive or failed; no live-playback certification.'
+          $expected = 0
+          foreach ($row in $report.runs) {
+            $expected += @($row.probes | Where-Object { $_.mode -eq 'default' }).Count
+          }
+          if ($report.resolve_success.n -ne 3 -or $expected -lt 3 -or $report.media_by_mode.default.successful_first_bytes -ne $expected -or $report.media_by_mode.extractor_headers.successful_first_bytes -ne $expected) {
+            throw 'Public YouTube HTTP smoke test inconclusive or failed; see evidence, no live-playback certification.'
           }
       - uses: actions/upload-artifact@v4
         if: always()
