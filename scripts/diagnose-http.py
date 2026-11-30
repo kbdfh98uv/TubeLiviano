@@ -84,7 +84,9 @@ def classify_error(stderr):
         ("access_denied", (b"http error 403", b"forbidden")),
         ("authentication_required", (b"sign in", b"log in", b"login required", b"not a bot")),
         ("content_unavailable", (b"video unavailable", b"private video", b"not available in your country", b"age-restricted")),
-        ("invalid_option", (b"no such option", b"unrecognized arguments", b"invalid option")),
+        ("invalid_option", (b"no such option", b"unrecognized arguments", b"invalid option", b"error: no such option", b"invalid format specification")),
+        ("loader_error", (b"failed to load python dll", b"failed to execute script", b"modulenotfounderror", b"importerror", b"pyinstaller")),
+        ("extractor_error", (b"unable to extract", b"please report this issue", b"unsupported url")),
         ("js_runtime", (b"javascript runtime", b"quickjs", b"challenge solving", b"signature extraction", b"nsig extraction")),
         ("format_unavailable", (b"requested format is not available", b"no video formats found", b"no suitable formats")),
         ("certificate_error", (b"certificate verify failed", b"certificate verification", b"ssl:")),
@@ -120,7 +122,8 @@ def extract(args):
         return {"resolve_ms": elapsed, "result": "extract_error",
                 "exit_code": process.returncode, "http_429": b"http error 429" in err,
                 "http_403": b"http error 403" in err,
-                "error_category": classify_error(err)}, []
+                "error_category": classify_error(err),
+                "stderr_bytes": len(process.stderr), "stdout_bytes": len(process.stdout)}, []
     try:
         info = json.loads(process.stdout)
         formats = info.get("requested_formats") or [info]
@@ -186,24 +189,49 @@ def main():
     if not args.engine or not args.quickjs or not args.url or not public_host(
             args.url, ("youtube.com", "youtu.be")):
         parser.error("Supply the engine, QuickJS and a public HTTPS YouTube URL.")
-    try:
-        engine = str(Path(args.engine).resolve())
-        version = subprocess.run([engine, "--ignore-config", "--version"],
-                                 capture_output=True, timeout=15, check=True).stdout.decode().strip()
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        parser.error("Cannot read extractor version.")
-    if not Path(args.quickjs).is_file():
-        parser.error("QuickJS executable not found.")
-    result = {"scope": "host CLI; no VLC or decoded A/V", "engine_version": version,
-              "height": args.height, "requested_runs": args.runs, "runs": []}
+    engine = str(Path(args.engine).resolve())
+    quickjs = str(Path(args.quickjs).resolve())
     output = Path(args.out)
+    result = {"scope": "host CLI; no VLC or decoded A/V",
+              "height": args.height, "requested_runs": args.runs, "runs": []}
+    preflight = {}
+    for name, cmd in (
+        ("version", [engine, "--ignore-config", "--version"]),
+        ("help", [engine, "--ignore-config", "--help"]),
+        ("quickjs", [quickjs, "-e", "print(6*7)"]),
+    ):
+        try:
+            p = subprocess.run(cmd, capture_output=True, timeout=15)
+            entry = {"exit": p.returncode, "stderr_bytes": len(p.stderr)}
+            if name == "version":
+                version = p.stdout.decode("ascii", errors="ignore").strip()
+                if version and len(version) <= 40 and all(c in "0123456789.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-+_" for c in version):
+                    result["engine_version"] = version
+            elif name == "help":
+                entry["missing_flags"] = [flag for flag in ("--js-runtimes", "--no-plugin-dirs", "--dump-single-json")
+                                          if flag.encode() not in p.stdout]
+            else:
+                entry["expected_output"] = p.stdout.strip() == b"42"
+        except (OSError, subprocess.SubprocessError) as error:
+            entry = {"error": type(error).__name__}
+        preflight[name] = entry
+    result["preflight"] = preflight
+    ready = (all(p.get("exit") == 0 for p in preflight.values())
+             and "engine_version" in result and not preflight["help"].get("missing_flags")
+             and preflight["quickjs"].get("expected_output") is True)
+    result["preflight_ok"] = ready
+    if not ready:
+        result["resolve_success"] = summary([])
+        output.write_text(json.dumps(result, indent=2) + "\\n", encoding="utf-8")
+        print("Extractor or JavaScript runtime preflight failed; see report.")
+        return
     stop = False
     for i in range(args.runs):
         row, streams = extract(args)
         row.update(run=i + 1, probes=[])
         if row.get("error_category") in {
             "rate_limit", "access_denied", "authentication_required",
-            "content_unavailable", "invalid_option", "certificate_error",
+            "content_unavailable", "invalid_option", "certificate_error", "loader_error",
         }:
             stop = True
             result["stop_reason"] = row["error_category"]

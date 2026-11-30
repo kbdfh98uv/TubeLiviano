@@ -17,7 +17,7 @@ HEADERS = src/engine_failure_policy.h src/perf_trace.h src/player.h src/engine.h
 all: build/portable/TubeLiviano.exe
 build/portable/TubeLiviano.exe: $(SOURCES) $(HEADERS) build/app.o
 	mkdir -p build/portable
-	$(CC) $(CFLAGS) $(SOURCES) build/app.o $(LDFLAGS) $(LDLIBS) -o $@
+	$(CC) $(CFLAGS) $(EXTRA_CFLAGS) $(SOURCES) build/app.o $(LDFLAGS) $(LDLIBS) -o $@
 build/app.o: src/app.rc src/app.manifest
 	mkdir -p build
 	$(WINDRES) $< $@
