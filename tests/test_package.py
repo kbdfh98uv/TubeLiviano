@@ -70,7 +70,7 @@ class PortableArchive(unittest.TestCase):
             "source/Makefile", "source/LICENSE", "source/docs/VALIDACION.md",
             "source/bridge/server.py", "source/bridge/README.md",
             "source/scripts/fetch-deps.py", "source/scripts/package.py",
-            "source/scripts/verify-offline.py", "Probar_offline.cmd",
+            "source/scripts/verify-offline.py", "Probar_offline.cmd", "Diagnostico.cmd",
             "source/tests/main_regression_test.c", "source/tests/fake_vlc.c",
             "source/docs/PRUEBAS_XP_ATOM.md", "source/docs/PRUEBAS_MANUALES_0.5.4.md",
             "source/docs/RELEASE_NOTES_0.5.4.md",

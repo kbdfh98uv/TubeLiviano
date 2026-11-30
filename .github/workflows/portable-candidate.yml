@@ -59,6 +59,9 @@ jobs:
             Copy-Item $dir "$stage/source/$dir" -Recurse -Force
           }
           Copy-Item Makefile "$stage/source/Makefile" -Force
+          $diag = Get-Content scripts/diagnostico.cmd -Raw
+          if ($diag.ToCharArray() | Where-Object { [int]$_ -gt 127 }) { throw 'Diagnostic CMD is not ASCII' }
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path $stage) 'Diagnostico.cmd'), ($diag -replace '\r?\n', "`r`n"), [Text.Encoding]::ASCII)
           Copy-Item README.md "$stage/source/README.md" -Force
           # Audit the actual staged binaries, not just the freshly built frontend.
           python -c "import sys,pathlib,unittest; sys.path.insert(0,'tests'); import test_artifact as a; a.STAGE=pathlib.Path('candidate/TubeLiviano'); suite=unittest.defaultTestLoader.loadTestsFromModule(a); sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())"
@@ -73,7 +76,7 @@ jobs:
           [ordered]@{ source_commit = $env:GITHUB_SHA; scope = 'candidate component hashes only; not final dependency or license manifest'; sha256 = $hashes } | ConvertTo-Json -Depth 4 | Set-Content "$stage/TEST_COMPONENT_SHA256.json"
           Copy-Item "$stage/TEST_COMPONENT_SHA256.json" evidence/candidate-component-sha256.json
           $sha = (Get-FileHash "$stage/TubeLiviano.exe").Hash
-          @("EXPERIMENTAL 0.6.0 - NOT A RELEASE", "Source: $env:GITHUB_SHA", "Frontend SHA256: $sha", "Windows x86 build and synthetic regressions; XP/Atom and live YouTube unverified.", "Test overlay: 0.5.4 portable dependencies, updated modern engine and frontend; dependency manifest inherited from base is not a final 0.6.0 release manifest.", "Extract entire archive. Run Probar_offline.cmd first. Optional modern-host Python diagnostic: source/scripts/diagnose-http.py --help. No additional diagnostic ZIP is required for this CLI test.") | Set-Content "$stage/TEST_CANDIDATE.txt"
+          @("EXPERIMENTAL 0.6.0 - NOT A RELEASE", "Source: $env:GITHUB_SHA", "Frontend SHA256: $sha", "Windows x86 build and synthetic regressions; XP/Atom and live YouTube unverified.", "Test overlay: 0.5.4 portable dependencies, updated modern engine and frontend; dependency manifest inherited from base is not a final 0.6.0 release manifest.", "Extract entire archive. Run Probar_offline.cmd first. Diagnostico.cmd records native timing events. Optional modern-host Python diagnostic: source/scripts/diagnose-http.py --help. No additional diagnostic ZIP is required for this CLI test.") | Set-Content "$stage/TEST_CANDIDATE.txt"
           New-Item -ItemType Directory -Force build/artifacts | Out-Null
           Compress-Archive -Path $stage -DestinationPath build/artifacts/TubeLiviano_0.6.0_TEST_x86.zip -CompressionLevel Optimal
           Get-FileHash build/artifacts/TubeLiviano_0.6.0_TEST_x86.zip | Format-List | Out-File build/artifacts/SHA256.txt

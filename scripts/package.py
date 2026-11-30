@@ -255,6 +255,12 @@ def package(stage, output, slim):
         raise SystemExit('The XP batch check must be ASCII without a BOM.')
     (stage / 'Probar_offline.cmd').write_bytes(batch_bytes.replace(b'\n', b'\r\n'))
     generated.append('Probar_offline.cmd')
+    diagnostic = ROOT / 'scripts/diagnostico.cmd'
+    diagnostic_bytes = diagnostic.read_bytes().replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+    if not diagnostic_bytes.isascii() or diagnostic_bytes.startswith(b'\xef\xbb\xbf'):
+        raise SystemExit('The XP diagnostic batch must be ASCII without BOM.')
+    (stage / 'Diagnostico.cmd').write_bytes(diagnostic_bytes.replace(b'\n', b'\r\n'))
+    generated.append('Diagnostico.cmd')
     readme = (stage / 'README.md').read_text()
     readme = readme.replace('](docs/', '](source/docs/').replace('](bridge/', '](source/bridge/')
     readme = readme.replace('`docs/VALIDACION.md`', '`source/docs/VALIDACION.md`')

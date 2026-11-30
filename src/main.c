@@ -106,6 +106,8 @@ static DWORD WINAPI run_work(void *data) {
                              &w->count, w->error, COUNT(w->error));
     else w->ok = engine_resolve(&w->engine, w->input, w->height, w->fallback,
                                cancel_event, &w->payload.streams, w->error, COUNT(w->error));
+    perf_mark(w->action==DO_PLAY ? (w->ok ? "resolve_ok" : "resolve_failed") :
+              (w->ok ? "search_ok" : "search_failed"));
     /* The UI owns w and frees it only after the thread has actually ended. */
     free(w->bridge_request);
     InterlockedExchange(&w->complete, 1);
@@ -237,6 +239,7 @@ static void launch(int action, BOOL fallback, BOOL fresh) {
          * never loads the player or starts speculative video requests. */
         if(!player_prepare(base,video,testmode,err,COUNT(err))) { fail(err); return; }
         if(!fallback && !fresh && stream_cache_get(&stream_cache,lasturl,height(),GetTickCount(),&recent)) {
+            perf_mark("stream_cache_hit");
             engine_worker_stop();
             if(open_stream(recent.video,recent.audio,FALSE)) {
                 playback_cached=TRUE; text(L"Reabriendo el enlace reciente…");
@@ -300,8 +303,10 @@ static void finish_work(void) {
         return;
     }
     if (!w->ok) {
+        if(w->engine.failure==ENGINE_FAILURE_BLOCKED) perf_mark("access_denied");
         if(w->action==DO_PLAY && player_startup_error(err,COUNT(err))) { fail(err); free(w); return; }
         if (w->action == DO_PLAY && !w->fallback && engine_format_probe_allowed(&w->engine)) {
+            perf_mark("format_retry");
             free(w); probed = TRUE; launch(DO_PLAY, TRUE,TRUE); return;
         }
         fail(w->error); free(w); return;
