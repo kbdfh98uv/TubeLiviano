@@ -2,7 +2,7 @@ name: Portable x86 test candidate
 on:
   push:
     branches: [perf/tubeliviano-0.6.0, perf/tubeliviano-0.6.0-validation]
-    paths: ['.github/workflows/portable-candidate.yml', 'scripts/diagnose-http.py', 'src/**', 'plugins/**', 'tests/**', 'Makefile']
+    paths: ['.github/workflows/portable-candidate.yml', 'scripts/diagnose-http.py', 'scripts/diagnostico.cmd', 'scripts/probar-offline.cmd', 'src/**', 'plugins/**', 'tests/**', 'Makefile']
   workflow_dispatch:
 permissions:
   contents: read
@@ -86,6 +86,26 @@ jobs:
           path: build/artifacts/
           if-no-files-found: error
           retention-days: 14
+      - name: Decode all three local profiles from the actual candidate
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = (Resolve-Path candidate/TubeLiviano).Path
+          $reports = (Resolve-Path evidence).Path
+          foreach ($height in @(144,240,360)) {
+            $clip = Join-Path $stage "media/prueba-$height.mp4"
+            $report = Join-Path $reports "offline-$height.json"
+            if (!(Test-Path $clip)) { throw "Missing offline clip: $height" }
+            $env:TUBELIVIANO_TRACE = Join-Path $reports "offline-$height.tsv"
+            $process = Start-Process -FilePath "$stage/TubeLiviano.exe" -ArgumentList @('--self-test-media', ('"' + $clip + '"'), '--report', ('"' + $report + '"'), '--test-ms', '30000') -PassThru -Wait
+            if ($process.ExitCode -ne 0 -or !(Test-Path $report)) { throw "Offline decode failed: $height" }
+            $stats = Get-Content $report -Raw | ConvertFrom-Json
+            if (!$stats.complete -or !$stats.passed -or $stats.displayed_pictures -lt 1 -or $stats.played_audio_buffers -lt 1) { throw "No decoded A/V proof: $height" }
+            if (!(Test-Path $env:TUBELIVIANO_TRACE)) { throw "Missing native trace: $height" }
+            Write-Host "Offline ${height}p passed: displayed=$($stats.displayed_pictures), audio=$($stats.played_audio_buffers)"
+          }
+          Remove-Item Env:TUBELIVIANO_TRACE
       - name: Public YouTube HTTP smoke test (not decoded playback)
         if: always()
         shell: pwsh
@@ -95,8 +115,9 @@ jobs:
           if (!(Test-Path candidate/TubeLiviano/engines/modern/yt-dlp.exe)) { throw 'Candidate engine was not staged; no HTTP result' }
           python scripts/diagnose-http.py --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Diagnostic self-test failed' }
-          # Public yt-dlp test video; no login, cookies or access bypass.
-          python scripts/diagnose-http.py --engine candidate/TubeLiviano/engines/modern/yt-dlp.exe --quickjs candidate/TubeLiviano/runtimes/qjs.exe --url 'https://www.youtube.com/watch?v=BaW_jenozKc' --runs 3 --timeout 60 --out evidence/youtube-http.json
+          # Big Buck Bunny, Blender Foundation (CC BY). Previous test clip was unavailable.
+          # No login, cookies or access bypass; stop if access is denied.
+          python scripts/diagnose-http.py --engine candidate/TubeLiviano/engines/modern/yt-dlp.exe --quickjs candidate/TubeLiviano/runtimes/qjs.exe --url 'https://www.youtube.com/watch?v=YE7VzlLtp-4' --runs 3 --timeout 60 --out evidence/youtube-http.json
           if ($LASTEXITCODE -ne 0) { throw 'Diagnostic execution failed' }
           $report = Get-Content evidence/youtube-http.json -Raw | ConvertFrom-Json
           $expected = 0

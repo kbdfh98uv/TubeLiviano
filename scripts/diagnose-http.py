@@ -2,7 +2,7 @@
 """Opt-in public-video extraction/CDN diagnostic; run on a modern host, not XP.
 
 Example (from the portable directory, Python 3.8+ on the host):
-  python scripts/diagnose-http.py --engine engines/modern/yt-dlp.exe --quickjs runtimes/qjs.exe --url PUBLIC_YOUTUBE_URL --out diagnostic.json
+  python source/scripts/diagnose-http.py --engine engines/modern/yt-dlp.exe --quickjs runtimes/qjs.exe --url PUBLIC_YOUTUBE_URL --out diagnostic.json
 
 No raw URLs, header values, stderr, credentials or media are written. No
 player modifications; this measures HTTP, not decoded first audio/video.

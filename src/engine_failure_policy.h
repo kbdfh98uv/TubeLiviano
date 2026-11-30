@@ -29,6 +29,9 @@ static inline int tl_explicit_denial(const wchar_t *text)
            tl_error_contains(text, "login required") ||
            tl_error_contains(text, "private video") ||
            tl_error_contains(text, "video unavailable") ||
+           tl_error_contains(text, "video is unavailable") ||
+           tl_error_contains(text, "video is not available") ||
+           tl_error_contains(text, "video not available") ||
            tl_error_contains(text, "not available in your country") ||
            tl_error_contains(text, "age-restricted");
 }
