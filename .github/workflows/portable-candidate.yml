@@ -1,8 +1,8 @@
 name: Portable x86 test candidate
 on:
   push:
-    branches: [perf/tubeliviano-0.6.0]
-    paths: ['.github/workflows/portable-candidate.yml']
+    branches: [perf/tubeliviano-0.6.0, perf/tubeliviano-0.6.0-validation]
+    paths: ['.github/workflows/portable-candidate.yml', 'scripts/diagnose-http.py', 'src/**', 'plugins/**', 'tests/**', 'Makefile']
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,6 +47,8 @@ jobs:
           Invoke-WebRequest $url -OutFile modern.zip
           if ((Get-FileHash modern.zip).Hash -ne 'e2898afd51c029d23c58de60cd8446b110dd3aa121b3e4149bafcee3356c59c0') { throw 'Engine checksum' }
           Expand-Archive modern.zip modern
+          Remove-Item candidate/TubeLiviano/engines/modern -Recurse -Force
+          New-Item -ItemType Directory -Force candidate/TubeLiviano/engines/modern | Out-Null
           Copy-Item modern/_internal candidate/TubeLiviano/engines/modern -Recurse
           Copy-Item modern/yt-dlp*.exe candidate/TubeLiviano/engines/modern/yt-dlp.exe -Force
           $stage = 'candidate/TubeLiviano'
@@ -68,4 +70,25 @@ jobs:
           name: TubeLiviano-0.6.0-TEST-x86
           path: build/artifacts/
           if-no-files-found: error
+          retention-days: 14
+      - name: Public YouTube HTTP smoke test (not decoded playback)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/diagnose-http.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic self-test failed' }
+          # Public yt-dlp test video; no login, cookies or access bypass.
+          python scripts/diagnose-http.py --engine candidate/TubeLiviano/engines/modern/yt-dlp.exe --quickjs candidate/TubeLiviano/runtimes/qjs.exe --url 'https://www.youtube.com/watch?v=BaW_jenozKc' --runs 3 --timeout 60 --out evidence/youtube-http.json
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic execution failed' }
+          $report = Get-Content evidence/youtube-http.json -Raw | ConvertFrom-Json
+          if ($report.resolve_success.n -ne 3 -or $report.media_by_mode.default.successful_first_bytes -eq 0) {
+            Write-Warning 'Public YouTube HTTP smoke test inconclusive or failed; no live-playback certification.'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: TubeLiviano-validation-evidence
+          path: evidence/
+          if-no-files-found: warn
           retention-days: 14
