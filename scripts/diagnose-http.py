@@ -35,7 +35,12 @@ def public_host(url, roots):
 def selected_headers(info, item):
     result = {}
     for obj in (info, item):
-        for name, value in (obj.get("http_headers") or {}).items():
+        fields = obj.get("http_headers") or {}
+        if not isinstance(fields, dict):
+            continue
+        for name, value in fields.items():
+            if not isinstance(name, str):
+                continue
             name = name.lower()
             if (name in HEADER_NAMES and isinstance(value, str) and len(value) <= 4096
                     and all(32 <= ord(c) < 127 for c in value)):
@@ -71,7 +76,7 @@ def probe(url, headers, timeout):
         return {"result": "network_error", "elapsed_ms": ms(start)}
 
 
-def extract(args, version):
+def extract(args):
     selector = (
         "best[height<=%d][fps<=30][vcodec^=avc1][acodec^=mp4a]/"
         "bestvideo[height<=%d][fps<=30][vcodec^=avc1]+bestaudio[acodec^=mp4a]"
@@ -105,7 +110,10 @@ def extract(args, version):
             if not isinstance(url, str):
                 raise ValueError
             headers = selected_headers(info, item)
-            streams.append((url, headers, str(item.get("format_id", ""))))
+            format_id = str(item.get("format_id", ""))
+            if not format_id.isascii() or not format_id.isdecimal() or len(format_id) > 10:
+                format_id = "other"
+            streams.append((url, headers, format_id))
         return {"resolve_ms": elapsed, "result": "ok"}, streams
     except (ValueError, TypeError, AttributeError):
         return {"resolve_ms": elapsed, "result": "invalid_metadata"}, []
@@ -135,6 +143,7 @@ def main():
         assert not public_host("https://user:pass@youtube.com/", ("youtube.com",))
         assert selected_headers({"http_headers": {"Cookie": "secret", "User-Agent": "test"}},
                                 {"http_headers": {"Referer": "a\r\nb"}}) == {"user-agent": "test"}
+        assert selected_headers({"http_headers": []}, {}) == {}
         assert summary([1, 2, 3]) == {"n": 3, "median_ms": 2, "p95_ms": 3}
         print("Offline diagnostic self-test passed")
         return
@@ -154,9 +163,9 @@ def main():
     output = Path(args.out)
     stop = False
     for i in range(args.runs):
-        row, streams = extract(args, version)
+        row, streams = extract(args)
         row.update(run=i + 1, probes=[])
-        if row.get("http_429"):
+        if row.get("http_429") or row.get("http_403"):
             stop = True
         for url, headers, format_id in streams:
             modes = ("default", "extractor_headers") if i % 2 == 0 else ("extractor_headers", "default")
@@ -173,7 +182,23 @@ def main():
         result["runs"].append(row)
         result["resolve_success"] = summary([r["resolve_ms"] for r in result["runs"]
                                              if r["result"] == "ok"])
-        result["stopped_on_rate_limit"] = stop
+        result["stopped_on_extractor_denial_or_rate_limit"] = stop
+        result["media_by_mode"] = {}
+        for mode in ("default", "extractor_headers"):
+            probes = [p for r in result["runs"] for p in r["probes"] if p["mode"] == mode]
+            result["media_by_mode"][mode] = {
+                "attempts": len(probes),
+                "status_403": sum(p.get("status") == 403 for p in probes),
+                "status_429": sum(p.get("status") == 429 for p in probes),
+                "successful_first_bytes": sum(p.get("bytes_read", 0) == 1 for p in probes),
+                "first_byte_ms": summary([p["first_byte_ms"] for p in probes
+                                          if p.get("first_byte_ms") is not None]),
+            }
+        # Two paired 403 responses already establish a denial on this host.
+        # Do not repeatedly probe a blocked endpoint.
+        if any(p.get("status") == 403 for p in row["probes"]):
+            result["stopped_after_media_denial"] = True
+            stop = True
         output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         print("Run %d: %s, %.1f ms" % (i + 1, row["result"], row["resolve_ms"]))
         if stop:
